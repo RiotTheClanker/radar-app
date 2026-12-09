@@ -194,6 +194,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     if (!mounted) return;
     _seedSites = List.filled(PaneLayout.quad.count, nearest);
     _lastCenter = loc;
+    _shared.viewCenter = loc;
     _lastZoom = 7;
     for (final p in _livePanes) {
       p.selectSite(nearest, moveMap: false);
@@ -235,6 +236,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     // storm rather than on whatever its site's default view was.
     _lastCenter = center;
     _lastZoom = zoom;
+    _shared.viewCenter = center;
     if (!_shared.linkViews) return;
     for (var i = 0; i < _effective.count; i++) {
       if (i == paneId) continue;
