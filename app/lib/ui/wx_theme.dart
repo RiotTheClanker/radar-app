@@ -13,6 +13,9 @@
 /// [Material] ancestor.
 library;
 
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 /// The colours a theme may change. Everything else in [Wx] — bar heights,
@@ -162,6 +165,27 @@ abstract final class Wx {
   static const barH = 30.0;
   static const statusH = 24.0;
 
+  /// Whether the app is being driven by a finger rather than a pointer.
+  ///
+  /// The platform rather than the screen size: a phone held sideways is as
+  /// wide as a small laptop window and still needs finger-sized controls.
+  static bool get touch => switch (defaultTargetPlatform) {
+        TargetPlatform.android ||
+        TargetPlatform.iOS ||
+        TargetPlatform.fuchsia =>
+          true,
+        _ => false,
+      };
+
+  /// The strip heights actually used. On a phone the 30 and 24 pixel strips
+  /// put the loop's play and step buttons well under a fingertip, so they
+  /// grow there; with a mouse they stay tight.
+  static double get bar => touch ? 40.0 : barH;
+  static double get status => touch ? 36.0 : statusH;
+
+  /// Narrowest a button may be under a finger, for the same reason.
+  static double get buttonMinWidth => touch ? 40.0 : 0.0;
+
   /// Smallest square a finger is expected to hit. Material asks for 48 and
   /// Apple for 44; this is the floor anything tappable on the map is checked
   /// against, not a target to design down to.
@@ -310,7 +334,7 @@ class WxBar extends StatelessWidget {
     super.key,
     required this.leading,
     this.trailing = const [],
-    this.height = Wx.barH,
+    this.height,
     this.top = false,
     this.bottom = true,
     this.padding = const EdgeInsets.symmetric(horizontal: 4),
@@ -318,7 +342,9 @@ class WxBar extends StatelessWidget {
 
   final List<Widget> leading;
   final List<Widget> trailing;
-  final double height;
+
+  /// Defaults to [Wx.bar].
+  final double? height;
   final bool top;
   final bool bottom;
   final EdgeInsets padding;
@@ -326,7 +352,7 @@ class WxBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: height,
+      height: height ?? Wx.bar,
       padding: padding,
       decoration: BoxDecoration(
         color: Wx.bg1,
@@ -397,7 +423,7 @@ class WxButton extends StatefulWidget {
     this.color,
     this.minWidth = 0,
     this.dense = false,
-    this.height = Wx.barH,
+    this.height,
   });
 
   final String? label;
@@ -413,8 +439,9 @@ class WxButton extends StatefulWidget {
   final bool dense;
 
   /// Matched to the bar the button sits in, so the active underline lands on
-  /// the strip's bottom edge instead of floating inside it.
-  final double height;
+  /// the strip's bottom edge instead of floating inside it. Defaults to
+  /// [Wx.bar].
+  final double? height;
 
   @override
   State<WxButton> createState() => _WxButtonState();
@@ -437,8 +464,10 @@ class _WxButtonState extends State<WxButton> {
     final pad = widget.dense ? 5.0 : 8.0;
 
     Widget content = Container(
-      height: widget.height,
-      constraints: BoxConstraints(minWidth: widget.minWidth),
+      height: widget.height ?? Wx.bar,
+      constraints: BoxConstraints(
+        minWidth: math.max(widget.minWidth, Wx.buttonMinWidth),
+      ),
       padding: EdgeInsets.symmetric(horizontal: pad),
       alignment: Alignment.center,
       decoration: BoxDecoration(
@@ -472,17 +501,36 @@ class _WxButtonState extends State<WxButton> {
     );
 
     if (widget.tooltip != null) {
-      content = Tooltip(message: widget.tooltip!, child: content);
+      content = Tooltip(
+        message: widget.tooltip!,
+        // Named below instead, so a screen reader says it once.
+        excludeFromSemantics: true,
+        child: content,
+      );
     }
 
-    return MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        behavior: HitTestBehavior.opaque,
-        child: content,
+    // A bare GestureDetector is invisible to TalkBack and desktop screen
+    // readers: they found a tap target with no name and no role. This gives
+    // it both, naming icon-only buttons by their tooltip, and says whether a
+    // toggle is on.
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: enabled,
+      selected: widget.active,
+      label: widget.label ?? widget.tooltip,
+      tooltip: widget.label != null ? widget.tooltip : null,
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          behavior: HitTestBehavior.opaque,
+          child: content,
+        ),
       ),
     );
   }
@@ -502,7 +550,7 @@ class WxMenu<T> extends StatelessWidget {
     this.active = false,
     this.caret = true,
     this.color,
-    this.height = Wx.barH,
+    this.height,
   });
 
   final List<PopupMenuEntry<T>> Function(BuildContext) itemBuilder;
@@ -513,7 +561,9 @@ class WxMenu<T> extends StatelessWidget {
   final bool active;
   final bool caret;
   final Color? color;
-  final double height;
+
+  /// Defaults to [Wx.bar].
+  final double? height;
 
   @override
   Widget build(BuildContext context) {
@@ -523,13 +573,18 @@ class WxMenu<T> extends StatelessWidget {
       onSelected: onSelected,
       itemBuilder: itemBuilder,
       padding: EdgeInsets.zero,
-      child: _WxMenuFace(
+      // The tooltip is switched off above (Material's default would say "Show
+      // menu" over every one), so an icon-only menu takes its name from here.
+      child: Semantics(
+        label: label == null ? tooltip : null,
+        child: _WxMenuFace(
         label: label,
         icon: icon,
         active: active,
         caret: caret,
-        color: color,
-        height: height,
+          color: color,
+          height: height,
+        ),
       ),
     );
   }
@@ -542,7 +597,7 @@ class _WxMenuFace extends StatefulWidget {
     this.active = false,
     this.caret = true,
     this.color,
-    this.height = Wx.barH,
+    this.height,
   });
 
   final String? label;
@@ -550,7 +605,7 @@ class _WxMenuFace extends StatefulWidget {
   final bool active;
   final bool caret;
   final Color? color;
-  final double height;
+  final double? height;
 
   @override
   State<_WxMenuFace> createState() => _WxMenuFaceState();
@@ -567,7 +622,8 @@ class _WxMenuFaceState extends State<_WxMenuFace> {
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: Container(
-        height: widget.height,
+        height: widget.height ?? Wx.bar,
+        constraints: BoxConstraints(minWidth: Wx.buttonMinWidth),
         padding: const EdgeInsets.symmetric(horizontal: 7),
         alignment: Alignment.center,
         color: _hover ? Wx.bg3 : Colors.transparent,

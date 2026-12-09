@@ -549,7 +549,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
           // What the panes actually get, once the three strips have taken
           // their share.
           final gridW = constraints.maxWidth;
-          final gridH = constraints.maxHeight - Wx.barH * 2 - Wx.statusH;
+          final gridH = constraints.maxHeight - Wx.bar * 2 - Wx.status;
           _available = PaneLayout.availableIn(gridW, gridH);
           _effective = PaneLayout.bestFor(_shared.layout, gridW, gridH);
           // Focus can be left pointing at a pane the new layout does not
@@ -1161,7 +1161,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     return WxBar(
       top: true,
       bottom: false,
-      height: Wx.statusH,
+      height: Wx.status,
       leading: [
         WxButton(
           icon: playing ? Icons.pause : Icons.play_arrow,
@@ -1171,7 +1171,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
                   ? 'Pause the isolated pane'
                   : 'Play the isolated pane'),
           dense: true,
-          height: Wx.statusH,
+          height: Wx.status,
           active: playing,
           onTap: n < 2 ? null : (solo != null ? solo.togglePlay : _shared.togglePlay),
         ),
@@ -1179,7 +1179,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
           icon: Icons.chevron_left,
           tooltip: 'Previous frame',
           dense: true,
-          height: Wx.statusH,
+          height: Wx.status,
           onTap: n < 2
               ? null
               : () => solo != null ? solo.step(-1) : _shared.step(-1),
@@ -1188,7 +1188,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
           icon: Icons.chevron_right,
           tooltip: 'Next frame',
           dense: true,
-          height: Wx.statusH,
+          height: Wx.status,
           onTap: n < 2
               ? null
               : () => solo != null ? solo.step(1) : _shared.step(1),
@@ -1198,7 +1198,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
           tooltip: solo == null
               ? 'Loop length'
               : 'Loop length for the isolated pane',
-          height: Wx.statusH,
+          height: Wx.status,
           onSelected: (v) {
             if (solo != null) {
               solo.setFrameCount(v);
