@@ -7,11 +7,11 @@ library;
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
 import '../src/rust/api/radar.dart';
 import 'lightning.dart' show Strike;
+import 'timed_get.dart';
 
 const _buckets = ['noaa-goes19', 'noaa-goes18']; // East, West
 
@@ -69,7 +69,7 @@ class GlmClient {
     final uri = Uri.parse(
       'https://$bucket.s3.amazonaws.com/?list-type=2&prefix=$prefix&max-keys=1000',
     );
-    final resp = await http.get(uri);
+    final resp = await timedGet(uri);
     if (resp.statusCode != 200) return;
     final keys = _keyRe.allMatches(resp.body).map((m) => m.group(1)!).toList();
     // Only the newest few files; skip anything already ingested.
@@ -78,7 +78,9 @@ class GlmClient {
     for (final key in fresh.reversed) {
       if (!_running) return;
       _seen.add(key);
-      final data = await http.get(Uri.parse('https://$bucket.s3.amazonaws.com/$key'));
+      final data = await timedGet(
+        Uri.parse('https://$bucket.s3.amazonaws.com/$key'),
+      );
       if (data.statusCode != 200) continue;
       final glm = await parseGlm(data: Uint8List.fromList(data.bodyBytes));
       final t = DateTime.fromMillisecondsSinceEpoch(

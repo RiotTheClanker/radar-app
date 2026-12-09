@@ -5,7 +5,7 @@
 /// ascending time order, so the newest frames are at the end.
 library;
 
-import 'package:http/http.dart' as http;
+import 'timed_get.dart';
 
 const _bucket = 'https://unidata-nexrad-level3.s3.amazonaws.com';
 
@@ -27,7 +27,7 @@ Future<List<String>> listRecentKeys(
     final prefix =
         '${siteShortId}_${product}_${day.year}_${_p(day.month)}_${_p(day.day)}';
     final uri = Uri.parse('$_bucket/?list-type=2&prefix=$prefix&max-keys=1000');
-    final resp = await http.get(uri);
+    final resp = await timedGet(uri);
     if (resp.statusCode != 200) continue;
     var dayKeys =
         _keyRe.allMatches(resp.body).map((m) => m.group(1)!).toList();
@@ -47,7 +47,7 @@ Future<List<String>> listRecentKeys(
 
 /// Download one product file.
 Future<List<int>> fetchObject(String key) async {
-  final resp = await http.get(Uri.parse('$_bucket/$key'));
+  final resp = await timedGet(Uri.parse('$_bucket/$key'));
   if (resp.statusCode != 200) {
     throw Exception('S3 GET $key failed: HTTP ${resp.statusCode}');
   }

@@ -5,9 +5,9 @@ library;
 import 'dart:convert';
 import 'dart:ui';
 
-import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'identity.dart';
+import 'timed_get.dart';
 
 /// One categorical outlook area (SPC day 1-3 convective outlook).
 class OutlookArea {
@@ -60,7 +60,7 @@ Future<List<OutlookArea>> fetchOutlook({int day = 1}) async {
   final uri = Uri.parse(
     'https://www.spc.noaa.gov/products/outlook/day${day}otlk_cat.nolyr.geojson',
   );
-  final resp = await http.get(uri, headers: _headers);
+  final resp = await timedGet(uri, headers: _headers);
   if (resp.statusCode != 200) {
     throw Exception('SPC outlook failed: HTTP ${resp.statusCode}');
   }
@@ -96,7 +96,7 @@ Future<List<OutlookArea>> fetchOutlook({int day = 1}) async {
 /// Today's local storm reports. The CSV concatenates tornado, hail, and wind
 /// sections, each introduced by its own header row.
 Future<List<StormReport>> fetchStormReports() async {
-  final resp = await http.get(
+  final resp = await timedGet(
     Uri.parse('https://www.spc.noaa.gov/climo/reports/today.csv'),
     headers: _headers,
   );
