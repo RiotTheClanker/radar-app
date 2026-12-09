@@ -58,6 +58,27 @@ pub struct CutInfo {
 }
 
 impl Level2Volume {
+    /// Rough heap size of the parsed volume, in bytes: the gate data, which
+    /// is nearly all of it. Used to keep a cache of volumes inside a budget,
+    /// so it only has to be right to within a few percent.
+    pub fn approx_bytes(&self) -> usize {
+        self.sweeps
+            .values()
+            .map(|s| {
+                s.radials
+                    .iter()
+                    .map(|r| {
+                        std::mem::size_of::<SweepRadial>()
+                            + match &r.data {
+                                GateData::U8(v) => v.capacity(),
+                                GateData::U16(v) => v.capacity() * 2,
+                            }
+                    })
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
     /// Cuts (in scan order) that contain the given moment.
     pub fn cuts_for(&self, moment: &str) -> Vec<CutInfo> {
         self.sweeps
