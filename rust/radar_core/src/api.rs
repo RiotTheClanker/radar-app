@@ -766,28 +766,108 @@ fn field_key(data: &[u8]) -> u64 {
 /// long-pressing to read a value used to pay that twice over, and panning
 /// paid it again for every frame on screen.
 ///
-/// One entry, not several. A parsed volume is tens of megabytes and four
-/// panes comparing four moments of the same scan all want the *same* one, so
-/// a single slot serves the case that matters without multiplying what a
-/// phone has to hold. An animation loop steps through different volumes and
-/// will miss on each, which is the honest cost of not caching a hundred
-/// megabytes.
+/// This used to be a single slot, on the reasoning that four panes comparing
+/// one scan all want the same volume. That holds for a still frame, but every
+/// pan or zoom settle re-renders the whole loop, and a 4-frame Level 2 loop
+/// steps through four different volumes: each one evicted the last, so every
+/// settle decoded every frame again. With four 8 MB KATX volumes that was
+/// 0.9 to 1.25 s per settle against ~50 ms per frame already parsed (#66).
+///
+/// So it holds a loop's worth, least recently used out first, under a byte
+/// budget so a phone never holds more than a few hundred megabytes of parsed
+/// radials however many panes are open. The newest entry is always kept,
+/// even over budget: a volume that is too big to cache is still being used.
 ///
 /// A memo, not a session: no caller identity, and a miss only costs the work
 /// it saved.
-static VOLUME_MEMO: Mutex<Option<(u64, std::sync::Arc<level2::Level2Volume>)>> = Mutex::new(None);
+static VOLUME_MEMO: Mutex<LruCache<level2::Level2Volume>> = Mutex::new(LruCache::new());
 
-/// Parse a Level 2 volume, reusing the last one when the bytes match.
-fn decode_volume(data: &[u8]) -> Result<std::sync::Arc<level2::Level2Volume>, String> {
-    let key = field_key(data);
-    if let Some((k, v)) = VOLUME_MEMO.lock().unwrap().as_ref() {
-        if *k == key {
-            return Ok(v.clone());
+/// Most volumes kept at once: the app's longest Level 2 loop (4 frames), with
+/// room for a second site's loop when two panes watch different radars.
+const VOLUME_CACHE_MAX: usize = 8;
+
+/// Byte budget for parsed volumes. A parsed volume is far bigger than its
+/// file: a 3.4 MB KICX scan came to about 47 MB of radials, and a busy 8 MB
+/// one can pass 100 MB. A phone gets less than a desktop, because Android
+/// kills a background app that holds too much; there a loop of the heaviest
+/// volumes may not all fit, and the oldest frames fall back to decoding.
+#[cfg(target_os = "android")]
+const VOLUME_CACHE_BYTES: usize = 384 << 20;
+#[cfg(not(target_os = "android"))]
+const VOLUME_CACHE_BYTES: usize = 1024 << 20;
+
+/// A small least-recently-used cache keyed by content hash, oldest first.
+/// Generic only so its eviction can be tested without real volumes.
+struct LruCache<T> {
+    entries: Vec<(u64, std::sync::Arc<T>, usize)>,
+}
+
+impl<T> LruCache<T> {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
         }
     }
+
+    fn get(&mut self, key: u64) -> Option<std::sync::Arc<T>> {
+        let i = self.entries.iter().position(|(k, _, _)| *k == key)?;
+        let entry = self.entries.remove(i);
+        let v = entry.1.clone();
+        self.entries.push(entry);
+        Some(v)
+    }
+
+    fn insert(&mut self, key: u64, v: std::sync::Arc<T>, bytes: usize) {
+        self.entries.retain(|(k, _, _)| *k != key);
+        self.entries.push((key, v, bytes));
+        self.evict(VOLUME_CACHE_MAX, VOLUME_CACHE_BYTES);
+    }
+
+    /// Drop the least recently used entries until both limits hold, never
+    /// dropping the newest one.
+    fn evict(&mut self, max_entries: usize, max_bytes: usize) {
+        while self.entries.len() > 1
+            && (self.entries.len() > max_entries
+                || self.entries.iter().map(|e| e.2).sum::<usize>() > max_bytes)
+        {
+            self.entries.remove(0);
+        }
+    }
+}
+
+/// Parse a Level 2 volume, reusing a recent one when the bytes match.
+fn decode_volume(data: &[u8]) -> Result<std::sync::Arc<level2::Level2Volume>, String> {
+    let key = volume_key(data);
+    if let Some(v) = VOLUME_MEMO.lock().unwrap().get(key) {
+        return Ok(v);
+    }
+    // Parsed outside the lock: two panes decoding two different volumes at
+    // once should not wait on each other's bzip2.
     let vol = std::sync::Arc::new(level2::parse(data).map_err(|e| e.to_string())?);
-    *VOLUME_MEMO.lock().unwrap() = Some((key, vol.clone()));
+    let bytes = vol.approx_bytes();
+    VOLUME_MEMO.lock().unwrap().insert(key, vol.clone(), bytes);
     Ok(vol)
+}
+
+/// Hash of a whole Level 2 file, eight bytes at a time.
+///
+/// Every render, sample and cursor call hashes its volume to find it, and a
+/// loop settle makes several of those per frame. Byte-at-a-time FNV over
+/// 10 MB is about 10 ms; taking a word per step is several times quicker and
+/// still covers every byte, so a hit cannot be a different volume that
+/// happens to share a header.
+fn volume_key(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ data.len() as u64;
+    let mut words = data.chunks_exact(8);
+    for w in &mut words {
+        let v = u64::from_le_bytes(w.try_into().unwrap());
+        h = (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^= h >> 29;
+    }
+    for &b in words.remainder() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 fn decode_field(data: &[u8]) -> Result<std::sync::Arc<crate::grib2::Grib2Field>, String> {
@@ -1553,5 +1633,84 @@ mod tests {
         a.sort_by_key(|c| *c as u8);
         b.sort_by_key(|c| *c as u8);
         assert_eq!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod volume_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn vol() -> Arc<()> {
+        Arc::new(())
+    }
+
+    fn keys(c: &LruCache<()>) -> Vec<u64> {
+        c.entries.iter().map(|e| e.0).collect()
+    }
+    /// The case that used to thrash: a 4-frame loop re-rendered after a pan.
+    /// Every frame of the second pass must be a hit.
+    #[test]
+    fn a_four_frame_loop_stays_cached() {
+        let mut c = LruCache::new();
+        for k in 1..=4 {
+            c.insert(k, vol(), 50 << 20);
+        }
+        for k in 1..=4 {
+            assert!(c.get(k).is_some(), "frame {k} was evicted");
+        }
+    }
+
+    #[test]
+    fn evicts_least_recently_used_first() {
+        let mut c = LruCache::new();
+        for k in 1..=3 {
+            c.insert(k, vol(), 10);
+        }
+        c.get(1); // now 2 is the oldest
+        c.insert(4, vol(), 10);
+        c.evict(3, usize::MAX);
+        assert_eq!(keys(&c), vec![3, 1, 4]);
+    }
+
+    #[test]
+    fn keeps_to_the_byte_budget() {
+        let mut c = LruCache::new();
+        for k in 1..=4 {
+            c.entries.push((k, vol(), 100));
+        }
+        c.evict(usize::MAX, 250);
+        assert_eq!(keys(&c), vec![3, 4]);
+    }
+
+    /// A volume bigger than the whole budget is still the one being looked
+    /// at, so it stays rather than being decoded again on the next call.
+    #[test]
+    fn never_drops_the_newest_entry() {
+        let mut c = LruCache::new();
+        c.entries.push((1, vol(), 1000));
+        c.evict(0, 10);
+        assert_eq!(keys(&c), vec![1]);
+    }
+
+    #[test]
+    fn reinserting_a_key_does_not_duplicate_it() {
+        let mut c = LruCache::new();
+        c.insert(7, vol(), 10);
+        c.insert(7, vol(), 10);
+        assert_eq!(keys(&c), vec![7]);
+    }
+
+    #[test]
+    fn volume_key_tells_apart_files_that_differ_anywhere() {
+        let a = vec![7u8; 10_003];
+        let mut b = a.clone();
+        b[9_999] ^= 1; // in the word-aligned part
+        let mut c = a.clone();
+        c[10_002] ^= 1; // in the tail
+        assert_ne!(volume_key(&a), volume_key(&b));
+        assert_ne!(volume_key(&a), volume_key(&c));
+        assert_ne!(volume_key(&a), volume_key(&a[..10_002]));
+        assert_eq!(volume_key(&a), volume_key(&a.clone()));
     }
 }
