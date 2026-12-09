@@ -32,6 +32,7 @@ import '../data/radar_source.dart';
 import '../data/spc_fetcher.dart';
 import '../data/surface_obs.dart';
 import '../src/rust/api/radar.dart';
+import '../state/strike_buffer.dart';
 import 'pane_models.dart';
 import 'request_cache.dart';
 
@@ -437,6 +438,10 @@ class WorkspaceState extends ChangeNotifier {
 
   bool get showLightning => lightning != LightningSource.off;
 
+  /// Where the panes are looking, so the strike cap drops far-off strikes
+  /// first. Set by the workspace as the camera moves; no repaint needed.
+  LatLng? viewCenter;
+
   void setLightning(LightningSource src) {
     lightning = src;
     _ping();
@@ -475,14 +480,9 @@ class WorkspaceState extends ChangeNotifier {
 
     // Repaint on a slow tick instead of per strike (tens per second).
     _strikeTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
-      final cutoff =
-          DateTime.now().toUtc().subtract(const Duration(minutes: 20));
-      final before = strikes.length;
-      strikes.removeWhere((s) => s.time.isBefore(cutoff));
-      if (strikes.length > 8000) {
-        strikes.removeRange(0, strikes.length - 8000);
-      }
-      if (_strikesDirty || strikes.length != before) {
+      final dropped =
+          pruneStrikes(strikes, now: DateTime.now(), focus: viewCenter);
+      if (_strikesDirty || dropped > 0) {
         _strikesDirty = false;
         _ping();
       }
