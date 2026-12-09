@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:radar_app/ui/pane_models.dart';
@@ -159,7 +160,7 @@ void main() {
     testWidgets('the strip keeps its height whatever it carries',
         (tester) async {
       await _pumpBar(tester, const Size(360, 740));
-      expect(tester.getSize(find.byType(WxBar)).height, Wx.barH);
+      expect(tester.getSize(find.byType(WxBar)).height, Wx.bar);
     });
   });
 
@@ -309,6 +310,88 @@ void main() {
     test('a window too small for any split still draws one pane', () {
       expect(PaneLayout.bestFor(PaneLayout.quad, 200, 150), PaneLayout.single);
       expect(PaneLayout.availableIn(200, 150), [PaneLayout.single]);
+    });
+  });
+
+  /// #74: chrome buttons were GestureDetectors with no role or name, and
+  /// 24-30 px tall on a phone.
+  group('buttons for fingers and screen readers', () {
+    Future<void> pump(WidgetTester tester, Widget child) => tester.pumpWidget(
+          MaterialApp(
+            theme: wxTheme(),
+            home: Scaffold(body: Center(child: child)),
+          ),
+        );
+
+    testWidgets('an icon-only button is named by its tooltip', (tester) async {
+      final handle = tester.ensureSemantics();
+      var taps = 0;
+      await pump(
+        tester,
+        WxButton(
+          icon: Icons.play_arrow,
+          tooltip: 'Play loop',
+          active: true,
+          onTap: () => taps++,
+        ),
+      );
+      expect(
+        tester.getSemantics(find.byType(WxButton)),
+        matchesSemantics(
+          label: 'Play loop',
+          isButton: true,
+          hasEnabledState: true,
+          isEnabled: true,
+          hasSelectedState: true,
+          isSelected: true,
+          hasTapAction: true,
+        ),
+      );
+      tester.semantics.tap(find.semantics.byLabel('Play loop'));
+      expect(taps, 1, reason: 'a screen reader can press it');
+      handle.dispose();
+    });
+
+    testWidgets('a labelled button keeps its tooltip as the hint',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await pump(tester, const WxButton(label: 'REF', tooltip: 'Reflectivity'));
+      expect(
+        tester.getSemantics(find.byType(WxButton)),
+        matchesSemantics(
+          label: 'REF',
+          tooltip: 'Reflectivity',
+          isButton: true,
+          hasEnabledState: true,
+          hasSelectedState: true,
+        ),
+      );
+      handle.dispose();
+    });
+
+    testWidgets('on a phone, buttons and strips are finger-sized',
+        (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await pump(
+        tester,
+        WxButton(icon: Icons.chevron_left, dense: true, onTap: () {}),
+      );
+      final size = tester.getSize(find.byType(WxButton));
+      expect(size.height, greaterThanOrEqualTo(40));
+      expect(size.width, greaterThanOrEqualTo(40));
+      expect(Wx.status, greaterThanOrEqualTo(36));
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('with a mouse, the chrome stays tight', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await pump(
+        tester,
+        WxButton(icon: Icons.chevron_left, dense: true, onTap: () {}),
+      );
+      expect(tester.getSize(find.byType(WxButton)).height, Wx.barH);
+      expect(Wx.status, Wx.statusH);
+      debugDefaultTargetPlatformOverride = null;
     });
   });
 }
