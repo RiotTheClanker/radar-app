@@ -93,11 +93,20 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     _seedProducts = List.of(panelPreset);
     _shared.addListener(_onShared);
     _shared.onAutoRefresh = _refreshAll;
+    // Hidden means minimised on the desktop and backgrounded or screen-off on
+    // a phone. Nothing on the map is being looked at then, so the polls stop.
+    _lifecycle = AppLifecycleListener(
+      onHide: _shared.pause,
+      onShow: _shared.resume,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_startup()));
   }
 
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void dispose() {
+    _lifecycle.dispose();
     _shared.removeListener(_onShared);
     _shared.onAutoRefresh = null;
     _shared.dispose();
