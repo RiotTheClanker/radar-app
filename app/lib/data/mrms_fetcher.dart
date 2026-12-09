@@ -5,7 +5,7 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:http/http.dart' as http;
+import 'timed_get.dart';
 
 const _bucket = 'https://noaa-mrms-pds.s3.amazonaws.com';
 const _product = 'CONUS/MergedReflectivityQCComposite_00.50';
@@ -22,7 +22,7 @@ Future<List<String>> listRecentMosaics({int count = 1, DateTime? before}) async 
     final uri = Uri.parse(
       '$_bucket/?list-type=2&prefix=$_product/$stamp/&max-keys=1000',
     );
-    final resp = await http.get(uri);
+    final resp = await timedGet(uri);
     if (resp.statusCode != 200) continue;
     var dayKeys =
         _keyRe.allMatches(resp.body).map((m) => m.group(1)!).toList();
@@ -41,7 +41,10 @@ Future<List<String>> listRecentMosaics({int count = 1, DateTime? before}) async 
 }
 
 Future<Uint8List> fetchMosaic(String key) async {
-  final resp = await http.get(Uri.parse('$_bucket/$key'));
+  final resp = await timedGet(
+    Uri.parse('$_bucket/$key'),
+    timeout: largeRequestTimeout,
+  );
   if (resp.statusCode != 200) {
     throw Exception('MRMS GET failed: HTTP ${resp.statusCode}');
   }

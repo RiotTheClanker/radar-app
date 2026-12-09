@@ -6,7 +6,7 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:http/http.dart' as http;
+import 'timed_get.dart';
 
 const _bucket = 'https://unidata-nexrad-level2.s3.amazonaws.com';
 
@@ -25,7 +25,7 @@ Future<List<String>> listRecentVolumes(
     final prefix =
         '${day.year}/${_p(day.month)}/${_p(day.day)}/$icao/';
     final uri = Uri.parse('$_bucket/?list-type=2&prefix=$prefix&max-keys=1000');
-    final resp = await http.get(uri);
+    final resp = await timedGet(uri);
     if (resp.statusCode != 200) continue;
     var dayKeys = _keyRe
         .allMatches(resp.body)
@@ -49,7 +49,10 @@ Future<List<String>> listRecentVolumes(
 
 /// Download one Level 2 volume (several MB).
 Future<Uint8List> fetchVolume(String key) async {
-  final resp = await http.get(Uri.parse('$_bucket/$key'));
+  final resp = await timedGet(
+    Uri.parse('$_bucket/$key'),
+    timeout: largeRequestTimeout,
+  );
   if (resp.statusCode != 200) {
     throw Exception('S3 GET $key failed: HTTP ${resp.statusCode}');
   }

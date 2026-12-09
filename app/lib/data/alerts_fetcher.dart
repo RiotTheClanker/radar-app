@@ -8,6 +8,7 @@ import 'dart:ui';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'identity.dart';
+import 'timed_get.dart';
 
 /// How urgent an alert is, which is also how it gets drawn.
 ///
@@ -115,7 +116,7 @@ Future<List<WeatherAlert>> fetchActiveAlerts({int maxPages = 6}) async {
   final seen = <String>{};
 
   for (var page = 0; page < maxPages; page++) {
-    final resp = await http.get(Uri.parse(url), headers: _headers);
+    final resp = await timedGet(Uri.parse(url), headers: _headers);
     if (resp.statusCode != 200) {
       if (page == 0) {
         throw Exception('alerts fetch failed: HTTP ${resp.statusCode}');
