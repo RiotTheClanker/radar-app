@@ -157,14 +157,16 @@ almost anything modern).
 > Linux, Windows and Android `arm64-v8a` are tested on real hardware each
 > release.
 >
-> Nothing is code-signed yet, so Windows shows an "unknown publisher" warning
-> and Android asks about installing from an unknown source.
->
-> On Android there is a second consequence worth knowing: release builds are
-> still signed with a *debug* key, and CI generates a fresh one on every run.
-> Android refuses to install an APK over one signed by a different key, so
-> upgrading in place usually fails and you have to uninstall first. Signing
-> with one stable key would fix that, and is the main reason to bother.
+> Windows is not code-signed yet, so the installer shows an "unknown
+> publisher" warning. Android asks about installing from an unknown source,
+> as it does for any APK from outside the Play Store.
+
+> **Upgrading to 0.3.3 or later on Android:** releases up to 0.3.2 were
+> signed with a key that changed on every build, which is why updating in
+> place usually failed. From 0.3.3 every release is signed with one permanent
+> key. Android won't install the first of these over an older build, so
+> uninstall the old app once before installing 0.3.3. After that, updates
+> install over the top as normal.
 
 ## Build from source
 
@@ -181,7 +183,7 @@ Package a `.deb`:
 
 ```
 cd app && flutter build linux --release && cd ..
-./packaging/build-deb.sh 0.1.4
+./packaging/build-deb.sh 0.3.3   # the version you are packaging
 ```
 
 Full setup, the test commands, code generation and the release process are in
