@@ -35,24 +35,105 @@ import '../src/rust/api/radar.dart';
 import 'pane_models.dart';
 import 'request_cache.dart';
 
+typedef AlertLoader = Future<List<WeatherAlert>> Function();
+typedef OutlineResolver = Future<void> Function(List<WeatherAlert> alerts);
+
 class WorkspaceState extends ChangeNotifier {
-  WorkspaceState() {
+  /// [loadAlerts] and [resolveOutlines] are for tests; the app uses the NWS.
+  WorkspaceState({AlertLoader? loadAlerts, OutlineResolver? resolveOutlines})
+      : _fetchAlerts = loadAlerts ?? fetchActiveAlerts,
+        _resolveOutlines = resolveOutlines ?? resolveZoneOutlines {
     _loadAlerts();
-    _alertTimer = Timer.periodic(
+    _startClocks();
+  }
+
+  bool _disposed = false;
+
+  /// The polls that run whether or not any layer is switched on.
+  void _startClocks() {
+    _alertTimer ??= Timer.periodic(
       const Duration(seconds: 60),
       (_) => _loadAlerts(),
     );
-    _animTimer = Timer.periodic(
+    _animTimer ??= Timer.periodic(
       const Duration(milliseconds: 350),
       (_) => _tick(),
     );
-    _refreshTimer = Timer.periodic(
+    _refreshTimer ??= Timer.periodic(
       radarRefreshInterval,
       (_) => onAutoRefresh?.call(),
     );
   }
 
-  bool _disposed = false;
+  // ------------------------------------------------- in the background ----
+
+  bool _paused = false;
+  DateTime? _pausedAt;
+
+  /// True while the app is hidden: minimised, behind another app, or the
+  /// phone's screen is off.
+  bool get paused => _paused;
+
+  /// Stop every poll, socket and clock until [resume].
+  ///
+  /// Nobody is looking, so each of these is only spending battery and data:
+  /// on a phone left on the radar overnight that was a radar listing every
+  /// minute, an alert download every minute and an open lightning socket,
+  /// all for a screen that was off. What was fetched stays, so coming back
+  /// shows the last picture at once while the new one loads.
+  void pause() {
+    if (_paused || _disposed) return;
+    _paused = true;
+    _pausedAt = DateTime.now();
+    for (final t in [
+      _alertTimer,
+      _animTimer,
+      _refreshTimer,
+      _obsTimer,
+      _capeTimer,
+      _strikeTimer,
+      ..._overlayTimers.values,
+    ]) {
+      t?.cancel();
+    }
+    _alertTimer = _animTimer = _refreshTimer = null;
+    _obsTimer = _capeTimer = _strikeTimer = null;
+    _overlayTimers.clear();
+    _blitz.stop();
+    _glm.stop();
+  }
+
+  /// Start again what [pause] stopped, and catch up on whatever went stale
+  /// while the app was hidden rather than waiting for each timer's next tick.
+  void resume() {
+    if (!_paused || _disposed) return;
+    _paused = false;
+    final away = DateTime.now().difference(_pausedAt ?? DateTime.now());
+    _pausedAt = null;
+
+    _startClocks();
+    unawaited(_loadAlerts());
+    onAutoRefresh?.call();
+
+    if (showObs) {
+      _startObsTimer();
+      if (away >= _obsInterval) unawaited(_loadObs());
+    }
+    if (showCape) {
+      _startCapeTimer();
+      if (away >= _capeInterval || capeStale) unawaited(_loadCape());
+    }
+    if (lightning != LightningSource.off) _startLightning(lightning);
+    for (final o in overlays) {
+      _syncOverlay(o);
+      if (o.url != null &&
+          o.refreshMinutes > 0 &&
+          overlayOn(o) &&
+          away >= Duration(minutes: o.refreshMinutes)) {
+        unawaited(_loadOverlay(o));
+      }
+    }
+  }
 
   void _ping() {
     if (!_disposed) notifyListeners();
@@ -93,14 +174,44 @@ class WorkspaceState extends ChangeNotifier {
 
   Timer? _alertTimer;
 
+  final AlertLoader _fetchAlerts;
+  final OutlineResolver _resolveOutlines;
+
+  /// Whether any alert list has been shown yet.
+  bool _alertsShown = false;
+
   Future<void> _loadAlerts() async {
     try {
-      final alerts = await fetchActiveAlerts();
+      final alerts = await _fetchAlerts();
+      if (_disposed) return;
+      if (!_alertsShown) {
+        // First load: show the list now and draw county outlines as they
+        // arrive. Waiting would leave the map bare for every zone fetch.
+        _alerts = alerts;
+        _alertsShown = true;
+        alertError = null;
+        _ping();
+        await resolveAlertOutlines();
+        return;
+      }
+      if (_sameAlerts(alerts, _alerts)) {
+        // The usual minute: nothing new. Keep the list that already has its
+        // outlines and skip the repaint.
+        if (alertError != null) {
+          alertError = null;
+          _ping();
+        }
+        return;
+      }
+      // Every later load: build the outlines first and swap the list in
+      // whole. The new list's county-issued alerts come back with no shape,
+      // so swapping first made every watch blink off the map once a minute
+      // until its zones were looked up again.
+      await _resolveFor(alerts);
       if (_disposed) return;
       _alerts = alerts;
       alertError = null;
       _ping();
-      await resolveAlertOutlines();
     } catch (e) {
       // Keep the last good set, but say something. Swallowing this silently
       // is how a broken request looked like "there are no warnings".
@@ -110,17 +221,32 @@ class WorkspaceState extends ChangeNotifier {
     }
   }
 
+  /// NWS gives an updated alert a new id, so the same ids in the same order
+  /// is the same list.
+  static bool _sameAlerts(List<WeatherAlert> a, List<WeatherAlert> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id) return false;
+    }
+    return true;
+  }
+
   /// Build outlines for the county-issued alerts in whichever categories are
   /// switched on. Only those, because resolving every zone nationwide would
   /// be hundreds of requests for shapes nobody asked to see.
   Future<void> resolveAlertOutlines() async {
+    if (await _resolveFor(_alerts)) _ping();
+  }
+
+  /// Fill in outlines for [alerts] in place. True if there was anything to do.
+  Future<bool> _resolveFor(List<WeatherAlert> alerts) async {
     final wanted = [
-      for (final a in _alerts)
+      for (final a in alerts)
         if (!a.hasPolygon && alertLayers.contains(a.category)) a,
     ];
-    if (wanted.isEmpty) return;
-    await resolveZoneOutlines(wanted);
-    _ping();
+    if (wanted.isEmpty) return false;
+    await _resolveOutlines(wanted);
+    return true;
   }
 
   void toggleAlertLayer(AlertCategory c) {
@@ -188,13 +314,17 @@ class WorkspaceState extends ChangeNotifier {
       _obsTimer = null;
       return;
     }
-    // Routine METARs are hourly with specials in between, so polling faster
-    // than this only refetches the same readings.
-    _obsTimer ??= Timer.periodic(
-      const Duration(minutes: 10),
-      (_) => unawaited(_loadObs()),
-    );
+    _startObsTimer();
     if (surfaceObs.isEmpty) await _loadObs();
+  }
+
+  /// Routine METARs are hourly with specials in between, so polling faster
+  /// than this only refetches the same readings.
+  static const _obsInterval = Duration(minutes: 10);
+
+  void _startObsTimer() {
+    if (_paused) return;
+    _obsTimer ??= Timer.periodic(_obsInterval, (_) => unawaited(_loadObs()));
   }
 
   Future<void> _loadObs() async {
@@ -255,13 +385,17 @@ class WorkspaceState extends ChangeNotifier {
       _capeTimer = null;
       return;
     }
-    // Hourly runs, so checking more often than half-hourly just refetches the
-    // same 800 KB.
-    _capeTimer ??= Timer.periodic(
-      const Duration(minutes: 30),
-      (_) => unawaited(_loadCape()),
-    );
+    _startCapeTimer();
     if (cape == null) await _loadCape();
+  }
+
+  /// Hourly runs, so checking more often than half-hourly just refetches the
+  /// same 800 KB.
+  static const _capeInterval = Duration(minutes: 30);
+
+  void _startCapeTimer() {
+    if (_paused) return;
+    _capeTimer ??= Timer.periodic(_capeInterval, (_) => unawaited(_loadCape()));
   }
 
   Future<void> _loadCape() async {
@@ -306,7 +440,20 @@ class WorkspaceState extends ChangeNotifier {
   void setLightning(LightningSource src) {
     lightning = src;
     _ping();
+    if (src == LightningSource.off) {
+      _blitz.stop();
+      _glm.stop();
+      _strikeTimer?.cancel();
+      _strikeTimer = null;
+      strikes.clear();
+      return;
+    }
+    // Hidden: remember the choice, and [resume] connects.
+    if (_paused) return;
+    _startLightning(src);
+  }
 
+  void _startLightning(LightningSource src) {
     if (src.usesBlitzortung) {
       _blitz.start();
       _strikeSub ??= _blitz.strikes.listen((s) {
@@ -326,26 +473,20 @@ class WorkspaceState extends ChangeNotifier {
       _glm.stop();
     }
 
-    if (src != LightningSource.off) {
-      // Repaint on a slow tick instead of per strike (tens per second).
-      _strikeTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
-        final cutoff =
-            DateTime.now().toUtc().subtract(const Duration(minutes: 20));
-        final before = strikes.length;
-        strikes.removeWhere((s) => s.time.isBefore(cutoff));
-        if (strikes.length > 8000) {
-          strikes.removeRange(0, strikes.length - 8000);
-        }
-        if (_strikesDirty || strikes.length != before) {
-          _strikesDirty = false;
-          _ping();
-        }
-      });
-    } else {
-      _strikeTimer?.cancel();
-      _strikeTimer = null;
-      strikes.clear();
-    }
+    // Repaint on a slow tick instead of per strike (tens per second).
+    _strikeTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
+      final cutoff =
+          DateTime.now().toUtc().subtract(const Duration(minutes: 20));
+      final before = strikes.length;
+      strikes.removeWhere((s) => s.time.isBefore(cutoff));
+      if (strikes.length > 8000) {
+        strikes.removeRange(0, strikes.length - 8000);
+      }
+      if (_strikesDirty || strikes.length != before) {
+        _strikesDirty = false;
+        _ping();
+      }
+    });
   }
 
   // -------------------------------------------------------- volume cache ----
@@ -559,7 +700,7 @@ class WorkspaceState extends ChangeNotifier {
       return;
     }
     if (!overlayShapes.containsKey(o.key)) unawaited(_loadOverlay(o));
-    if (o.url != null && o.refreshMinutes > 0) {
+    if (o.url != null && o.refreshMinutes > 0 && !_paused) {
       _overlayTimers[o.key] ??= Timer.periodic(
         Duration(minutes: math.max(1, o.refreshMinutes)),
         (_) => unawaited(_loadOverlay(o)),
