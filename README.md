@@ -4,8 +4,19 @@
 
 [![build](https://github.com/RiotTheClanker/radar-app/actions/workflows/build.yml/badge.svg)](https://github.com/RiotTheClanker/radar-app/actions/workflows/build.yml)
 
-A free, open, professional-grade weather radar app for **Windows, Android, and
-Debian Linux**.
+A free, open-source, professional-grade **NEXRAD weather radar** app for
+**Windows, Android, and Debian Linux**. Full Level 2 and Level 3, 3D storm
+volumes you can fly through, NWS warnings, soundings and replay back to 1991.
+(If you're searching without the apostrophe: Taaa Yuku.)
+
+**[Download](https://github.com/RiotTheClanker/radar-app/releases/latest)** ·
+**[Website and screenshots](https://riot-the-clanker.com/radar/)** ·
+**[Addons](https://riot-the-clanker.com/radar/addons/)**
+
+<p>
+  <img src="https://riot-the-clanker.com/radar/shots/reflectivity-sm.webp" width="49%" alt="Level 2 reflectivity on the map">
+  <img src="https://riot-the-clanker.com/radar/shots/3d-volume-sm.webp" width="49%" alt="A storm as a 3D volume you can fly through">
+</p>
 
 The name is Yaqui (Yoeme): **taa'a**, the sun — close to **ta'a**, to know —
 and **yuku**, the rain. Used with the blessing of a Yaqui speaker.
