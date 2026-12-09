@@ -66,12 +66,15 @@ fi
 # the .idx sidecar for the byte range and asks for that alone -- about 800 KB.
 # Exactly what the app does at runtime, so if this stops working the fetcher
 # is broken too.
+#
+# Pinned to the 3 Sep 2026 12z run, the one the test's reference values were
+# decoded from. Taking the latest run made those values fail for anyone who
+# fetched on another day (#76). NOAA keeps HRRR on this bucket back to 2014.
 HRRR="https://noaa-hrrr-bdp-pds.s3.amazonaws.com"
 hrrr_cape() {
   local day hour base idx start end
-  for back in 0 1; do
-    day=$(date -u -d "-$back day" +%Y%m%d 2>/dev/null) || day=$(date -u +%Y%m%d)
-    for hour in 12 06 00 18; do
+  for day in 20260903; do
+    for hour in 12; do
       base="$HRRR/hrrr.$day/conus/hrrr.t${hour}z.wrfsfcf00.grib2"
       idx=$(curl -sf --max-time 30 "$base.idx") || continue
       # ":CAPE:surface:" is one line; the next record's offset ends it.
@@ -87,4 +90,4 @@ hrrr_cape() {
   return 1
 }
 
-hrrr_cape || echo "no HRRR CAPE field found in the last two days (UTC)" >&2
+hrrr_cape || echo "could not fetch the HRRR CAPE reference field" >&2

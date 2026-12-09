@@ -4,7 +4,8 @@
 //! fresh checkout and CI still pass.
 //!
 //! The expected values below came from an independent reference decode of the
-//! same message, written separately from this implementation. Complex packing
+//! same message, written separately from this implementation. The fetch script
+//! pins that message (the 3 Sep 2026 12z run) so they hold on any day. Complex packing
 //! has enough moving parts — group widths, group lengths, second-order
 //! differencing, sign-magnitude scale factors — that "it produced numbers"
 //! proves very little on its own.

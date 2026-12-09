@@ -152,6 +152,24 @@ fn be_f32(b: &[u8], o: usize) -> f32 {
 }
 
 pub fn parse(data: &[u8]) -> Result<Level2Volume> {
+    // In batches rather than all at once. A volume decompresses to around
+    // 55 MB, and holding all of it to save a few milliseconds is a poor trade
+    // on a phone; a batch is bounded by the core count instead.
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    parse_with_threads(data, threads)
+}
+
+/// [parse] on this thread alone: the reference the parallel decode is
+/// tested against.
+#[doc(hidden)]
+pub fn parse_sequential(data: &[u8]) -> Result<Level2Volume> {
+    parse_with_threads(data, 1)
+}
+
+fn parse_with_threads(data: &[u8], threads: usize) -> Result<Level2Volume> {
     if data.len() < 24 || &data[0..4] != b"AR2V" {
         return Err(RadarError::NoHeader);
     }
@@ -187,14 +205,6 @@ pub fn parse(data: &[u8]) -> Result<Level2Volume> {
         spans.push((pos, sz));
         pos += sz;
     }
-
-    // In batches rather than all at once. A volume decompresses to around
-    // 55 MB, and holding all of it to save a few milliseconds is a poor trade
-    // on a phone; a batch is bounded by the core count instead.
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, 8);
 
     for batch in spans.chunks(threads) {
         let mut out: Vec<Result<Vec<u8>>> = Vec::new();

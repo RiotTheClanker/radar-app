@@ -77,9 +77,10 @@ fn a_volume_without_a_site_block_reports_zero() {
 /// elevation, so a batch folded back in the wrong order would quietly
 /// reshuffle the cuts.
 ///
-/// These checksums were taken from a single-threaded decode of this same
-/// file and match the parallel one exactly. They are not magic numbers: any
-/// change to them means the bytes coming out of the decoder moved.
+/// Checked against a single-threaded decode of whatever file was fetched,
+/// rather than against checksums from one particular file: the fetch script
+/// takes the latest volume, so fixed numbers failed for anyone who had
+/// fetched since (#76).
 #[test]
 fn parallel_decompression_gives_the_sequential_answer() {
     let Some(data) = kicx() else {
@@ -107,15 +108,23 @@ fn parallel_decompression_gives_the_sequential_answer() {
             .sum()
     }
 
-    for (moment, cuts, want) in [
-        ("REF", 14usize, 53_280_262.0f64),
-        ("VEL", 10, 44_078_543.0),
-        ("ZDR", 10, 223_754_704.0),
-        ("RHO", 10, 115_554_244.0),
-    ] {
+    let reference = level2::parse_sequential(&data).expect("sequential parse");
+
+    for moment in ["REF", "VEL", "ZDR", "RHO"] {
         let sweeps = vol.all_sweeps(moment);
-        assert_eq!(sweeps.len(), cuts, "{moment} cut count");
-        assert_eq!(checksum(&sweeps), want, "{moment} gate data changed");
+        let want = reference.all_sweeps(moment);
+        assert!(!sweeps.is_empty(), "{moment} has no cuts");
+        assert_eq!(sweeps.len(), want.len(), "{moment} cut count");
+        assert_eq!(
+            checksum(&sweeps),
+            checksum(&want),
+            "{moment} gate data differs from the sequential decode"
+        );
+        assert_eq!(
+            sweeps.iter().map(|s| s.elevation_deg).collect::<Vec<_>>(),
+            want.iter().map(|s| s.elevation_deg).collect::<Vec<_>>(),
+            "{moment} cuts differ from the sequential decode"
+        );
         // Cuts are returned lowest first; a reordered fold shows up here too.
         let mut sorted = sweeps.iter().map(|s| s.elevation_deg).collect::<Vec<_>>();
         sorted.sort_by(|a, b| a.total_cmp(b));
