@@ -37,6 +37,7 @@ import 'color_key.dart';
 import 'geo.dart';
 import 'hydro_legend.dart';
 import '../state/pane_controller.dart';
+import '../state/tile_health.dart';
 import 'pane_models.dart';
 import 'volume3d_screen.dart';
 import 'workspace_state.dart';
@@ -205,8 +206,12 @@ class RadarPaneState extends State<RadarPane> {
     }
   }
 
+  /// Whether the basemap is reaching its tile server.
+  final _tiles = TileHealth();
+
   @override
   void dispose() {
+    _tiles.dispose();
     widget.shared.removeListener(_onShared);
     _c.removeListener(_onPane);
     // Also cancels the pane's own ticker and drops it from the shared clock.
@@ -579,12 +584,53 @@ class RadarPaneState extends State<RadarPane> {
                   bottom: 0,
                   child: _readouts(),
                 ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: (widget.showHeader ? _headerH : 0) + 8,
+                  child: _tilesNote(shared),
+                ),
               ],
             ),
           ),
         ),
       );
     });
+  }
+
+  /// Said over the map when its tiles are not loading, which otherwise looks
+  /// like an empty black pane and reads as the app being broken.
+  Widget _tilesNote(WorkspaceState shared) {
+    _tiles.watch(shared.basemap.url);
+    return ListenableBuilder(
+      listenable: _tiles,
+      builder: (context, _) {
+        if (!_tiles.failing) return const SizedBox.shrink();
+        return IgnorePointer(
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Wx.bg1.withValues(alpha: 0.9),
+                border: Border.all(color: Wx.warn),
+                borderRadius: BorderRadius.circular(3),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.cloud_off, size: 14, color: Wx.warn),
+                  const SizedBox(width: 6),
+                  Text(
+                    "Map tiles aren't loading. Check your connection.",
+                    style: Wx.label,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   /// The pane's own label: which radar, which product, what time. Without
@@ -736,6 +782,19 @@ class RadarPaneState extends State<RadarPane> {
         TileLayer(
           urlTemplate: shared.basemap.url,
           userAgentPackageName: appId,
+          errorTileCallback: (_, _, _) => _tiles.failed(),
+          // flutter_map has no "tile loaded" callback, but every drawn tile
+          // passes through here. Only looked at after a failure, and
+          // reported after the frame, since the note it clears is a widget.
+          tileBuilder: (context, child, tile) {
+            if (_tiles.hasFailures &&
+                tile.loadFinishedAt != null &&
+                !tile.loadError) {
+              WidgetsBinding.instance
+                  .addPostFrameCallback((_) => _tiles.loaded());
+            }
+            return child;
+          },
         ),
         // Addon layers that asked to sit under the radar: imagery, model
         // fields, shaded areas — things the echoes should be read on top of.
