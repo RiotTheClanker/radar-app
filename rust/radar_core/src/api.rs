@@ -86,10 +86,10 @@ pub fn render_level2_frame(
 /// Elevation cuts available for a moment in a Level 2 volume, in scan order.
 pub fn level2_cuts(data: Vec<u8>, moment: String) -> Result<Vec<f32>, String> {
     let vol = decode_volume(&data)?;
-    Ok(match moment.as_str() {
+    Ok(match base_moment(&moment) {
         "CREF" | "VIL" | "ET" => vec![0.0],
         "SRM" | "ROT" => vol.cuts_for("VEL").iter().map(|c| c.elevation_deg).collect(),
-        _ => vol.cuts_for(&moment).iter().map(|c| c.elevation_deg).collect(),
+        m => vol.cuts_for(m).iter().map(|c| c.elevation_deg).collect(),
     })
 }
 
@@ -232,7 +232,7 @@ pub fn sample_level2(
 }
 
 fn moment_meta(moment: &str) -> (ProductKind, String, String) {
-    match moment {
+    match base_moment(moment) {
         "VEL" => (ProductKind::Velocity, "Base Velocity (L2)".into(), "m/s".into()),
         "SW" => (ProductKind::SpectrumWidth, "Spectrum Width (L2)".into(), "m/s".into()),
         "ZDR" => (ProductKind::Zdr, "Differential Reflectivity (L2)".into(), "dB".into()),
@@ -263,9 +263,58 @@ fn moment_meta(moment: &str) -> (ProductKind, String, String) {
     }
 }
 
-/// Default storm motion for SRM until a user setting / STI estimate exists.
-const DEFAULT_STORM_FROM_DEG: f32 = 240.0;
-const DEFAULT_STORM_SPEED_MS: f32 = 12.0;
+/// The storm motion a storm-relative render subtracts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StormMotion {
+    /// Direction the storm moves FROM, degrees true (the way wind is quoted).
+    from_deg: f32,
+    speed_ms: f32,
+}
+
+/// Used only when a caller asks for bare `SRM` with no motion attached. The
+/// app always attaches one (NOAA's storm-track motion, the sounding's
+/// estimate, or the user's own), so this is a last resort, not a guess the
+/// app makes on anyone's behalf (#70).
+const DEFAULT_STORM_MOTION: StormMotion = StormMotion { from_deg: 240.0, speed_ms: 12.0 };
+
+/// Fastest storm motion accepted, m/s. Anything above this is a typo or a
+/// unit mix-up, not weather: the fastest recorded storms are under 50 m/s.
+const MAX_STORM_SPEED_MS: f32 = 60.0;
+
+/// The moment name without any parameters, e.g. `SRM` for `SRM@240/12.0`.
+fn base_moment(moment: &str) -> &str {
+    moment.split_once('@').map_or(moment, |(base, _)| base)
+}
+
+/// Split a moment name into its base and, for storm-relative velocity, the
+/// storm motion to subtract.
+///
+/// The motion rides in the name as `SRM@<from_deg>/<speed_ms>`, e.g.
+/// `SRM@240/12.0`, so every path that takes a moment (frame, viewport,
+/// sample, inspect, 3D) gets it without each one growing a parameter, and
+/// any cache keyed by the moment name tells two motions apart.
+fn parse_moment(moment: &str) -> Result<(&str, Option<StormMotion>), String> {
+    let Some((base, params)) = moment.split_once('@') else {
+        return Ok((moment, None));
+    };
+    if base != "SRM" {
+        return Err(format!("moment {base} takes no parameters"));
+    }
+    let bad = || format!("storm motion '{params}' is not <from_deg>/<speed_ms>");
+    let (deg, speed) = params.split_once('/').ok_or_else(bad)?;
+    let from_deg: f32 = deg.trim().parse().map_err(|_| bad())?;
+    let speed_ms: f32 = speed.trim().parse().map_err(|_| bad())?;
+    if !from_deg.is_finite() || !speed_ms.is_finite() {
+        return Err(bad());
+    }
+    if !(0.0..=MAX_STORM_SPEED_MS).contains(&speed_ms) {
+        return Err(format!("storm speed {speed_ms} m/s is out of range"));
+    }
+    Ok((
+        base,
+        Some(StormMotion { from_deg: from_deg.rem_euclid(360.0), speed_ms }),
+    ))
+}
 
 /// Resolve a real or derived moment into a renderable sweep.
 fn level2_sweep(
@@ -273,19 +322,18 @@ fn level2_sweep(
     moment: &str,
     index: usize,
 ) -> Result<Sweep, String> {
+    let (moment, motion) = parse_moment(moment)?;
     match moment {
         "SRM" => {
-            // Level 2 velocity is already dealiased by the RDA, so use it
-            // directly; process::dealias stays available for repairing the
-            // occasional RDA failure once that's detectable.
+            // This is the velocity the RDA sent, before the RPG's dealiasing,
+            // so a gate that aliased stays aliased here too. process::dealias
+            // is not applied: it has not been checked against a known
+            // aliased case, and a wrong unfold is worse than an honest fold.
             let (s, _nyq) = vol
                 .sweep_and_nyquist("VEL", index)
                 .ok_or_else(|| format!("VEL cut {index} not in volume"))?;
-            Ok(crate::process::storm_relative(
-                &s,
-                DEFAULT_STORM_FROM_DEG,
-                DEFAULT_STORM_SPEED_MS,
-            ))
+            let m = motion.unwrap_or(DEFAULT_STORM_MOTION);
+            Ok(crate::process::storm_relative(&s, m.from_deg, m.speed_ms))
         }
         "ROT" => {
             let (s, _nyq) = vol
@@ -569,15 +617,19 @@ pub fn volume3d_open(
     hidden_classes: Vec<u8>,
 ) -> Result<Volume3DInfo, String> {
     let vol = decode_volume(&data)?;
+    let (base, motion) = parse_moment(&moment)?;
+    let moment = base.to_string();
     let cuts = match moment.as_str() {
         // Classification needs three moments at once; `cuts` is only used
         // below for the cone-of-silence limit, so reflectivity stands in.
         "HCA" => vol.all_sweeps("REF"),
-        "SRM" => vol
-            .all_sweeps("VEL")
-            .iter()
-            .map(|s| crate::process::storm_relative(s, DEFAULT_STORM_FROM_DEG, DEFAULT_STORM_SPEED_MS))
-            .collect::<Vec<_>>(),
+        "SRM" => {
+            let m = motion.unwrap_or(DEFAULT_STORM_MOTION);
+            vol.all_sweeps("VEL")
+                .iter()
+                .map(|s| crate::process::storm_relative(s, m.from_deg, m.speed_ms))
+                .collect::<Vec<_>>()
+        }
         m @ ("VEL" | "ZDR" | "RHO") => vol.all_sweeps(m),
         _ => vol.all_sweeps("REF"),
     };
@@ -1712,5 +1764,112 @@ mod volume_cache_tests {
         assert_ne!(volume_key(&a), volume_key(&c));
         assert_ne!(volume_key(&a), volume_key(&a[..10_002]));
         assert_eq!(volume_key(&a), volume_key(&a.clone()));
+    }
+}
+
+#[cfg(test)]
+mod storm_motion_tests {
+    use super::*;
+    use crate::level3::ValueDecoder;
+    use crate::sweep::{GateData, SweepRadial};
+
+    #[test]
+    fn bare_moments_carry_no_motion() {
+        assert_eq!(parse_moment("VEL").unwrap(), ("VEL", None));
+        assert_eq!(parse_moment("SRM").unwrap(), ("SRM", None));
+        assert_eq!(base_moment("SRM@240/12.0"), "SRM");
+        assert_eq!(base_moment("REF"), "REF");
+    }
+
+    #[test]
+    fn srm_carries_the_motion_it_was_given() {
+        let (base, m) = parse_moment("SRM@225/15.5").unwrap();
+        assert_eq!(base, "SRM");
+        assert_eq!(m, Some(StormMotion { from_deg: 225.0, speed_ms: 15.5 }));
+        // A direction past north wraps rather than failing.
+        let (_, m) = parse_moment("SRM@370/5").unwrap();
+        assert_eq!(m.unwrap().from_deg, 10.0);
+        let (_, m) = parse_moment("SRM@-90/5").unwrap();
+        assert_eq!(m.unwrap().from_deg, 270.0);
+    }
+
+    #[test]
+    fn malformed_motion_is_an_error_not_a_default() {
+        for bad in [
+            "SRM@", "SRM@240", "SRM@x/12", "SRM@240/y", "SRM@240/-1",
+            "SRM@240/200", "SRM@NaN/12", "SRM@240/inf", "VEL@240/12",
+        ] {
+            assert!(parse_moment(bad).is_err(), "{bad} should be rejected");
+        }
+    }
+
+    #[test]
+    fn metadata_and_cuts_ignore_the_motion() {
+        assert_eq!(moment_meta("SRM@240/12.0").1, moment_meta("SRM").1);
+        assert_eq!(color_scale(0, "SRM@10/3".into()).unwrap().unit, "m/s");
+    }
+
+    /// Four radials (N, E, S, W) whose every gate reads `v` m/s, in the
+    /// Level 2 velocity encoding (raw = v*2 + 129).
+    fn velocity_sweep(v: f32) -> Sweep {
+        let raw = (v * 2.0 + 129.0).round() as u8;
+        Sweep {
+            site_lat: 35.0,
+            site_lon: -97.0,
+            first_gate_m: 0.0,
+            gate_size_m: 250.0,
+            nbins: 4,
+            radials: [0.0f32, 90.0, 180.0, 270.0]
+                .iter()
+                .map(|&az| SweepRadial {
+                    start_az_deg: az - 0.5,
+                    delta_az_deg: 1.0,
+                    data: GateData::U8(vec![raw, raw, 1, 0]),
+                })
+                .collect(),
+            decoder: ValueDecoder::ScaleOffset { scale: 2.0, offset: 129.0 },
+            timestamp: 0,
+            elevation_deg: 0.5,
+            max_raw: 255,
+        }
+    }
+
+    fn decoded(s: &Sweep, radial: usize, gate: usize) -> f32 {
+        (s.radials[radial].data.get(gate).unwrap() as f32 - 129.0) / 2.0
+    }
+
+    #[test]
+    fn storm_relative_removes_the_storm_component_along_each_radial() {
+        // A storm moving from the west at 10 m/s, inside air that is moving
+        // with it: ground-relative it reads +10 looking east (away), -10
+        // looking west, 0 looking north or south. Relative to the storm, all
+        // of that should vanish.
+        let mut s = velocity_sweep(0.0);
+        for (i, v) in [0.0f32, 10.0, 0.0, -10.0].iter().enumerate() {
+            let raw = (v * 2.0 + 129.0) as u8;
+            s.radials[i].data = GateData::U8(vec![raw, raw, 1, 0]);
+        }
+        let srm = crate::process::storm_relative(&s, 270.0, 10.0);
+        for r in 0..4 {
+            assert!(decoded(&srm, r, 0).abs() < 0.51, "radial {r}: {}", decoded(&srm, r, 0));
+        }
+    }
+
+    #[test]
+    fn storm_relative_leaves_folded_and_empty_gates_alone() {
+        let srm = crate::process::storm_relative(&velocity_sweep(5.0), 270.0, 10.0);
+        for r in 0..4 {
+            assert_eq!(srm.radials[r].data.get(2), Some(1), "range folded stays folded");
+            assert_eq!(srm.radials[r].data.get(3), Some(0), "no data stays no data");
+        }
+    }
+
+    #[test]
+    fn zero_motion_is_plain_velocity() {
+        let vel = velocity_sweep(7.5);
+        let srm = crate::process::storm_relative(&vel, 123.0, 0.0);
+        for r in 0..4 {
+            assert_eq!(decoded(&srm, r, 0), 7.5);
+        }
     }
 }

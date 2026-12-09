@@ -29,6 +29,7 @@ import '../data/identity.dart';
 import '../data/lightning.dart';
 import '../data/nexrad_sites.g.dart';
 import '../data/radar_source.dart';
+import '../data/storm_motion.dart';
 import '../data/surface_obs.dart';
 import '../src/rust/api/radar.dart';
 import 'addon_ui.dart';
@@ -378,6 +379,10 @@ class RadarPaneState extends State<RadarPane> {
           volumeBytes: bytes,
           siteId: _c.site.icao,
           basemapUrl: widget.shared.basemap.url,
+          // The motion on screen if this pane is storm-relative, so the 3D
+          // field matches the map; otherwise worked out the same way.
+          resolveStormMotion: () async =>
+              _c.stormMotion ?? await _c.resolveStormMotion(),
         ),
       ),
     );
@@ -584,10 +589,17 @@ class RadarPaneState extends State<RadarPane> {
                   bottom: 0,
                   child: _readouts(),
                 ),
+                if (_c.stormMotion != null)
+                  Positioned(
+                    left: 4,
+                    top: (widget.showHeader ? _headerH : 0) + 4,
+                    child: _stormMotionChip(_c.stormMotion!),
+                  ),
                 Positioned(
                   left: 0,
                   right: 0,
-                  top: (widget.showHeader ? _headerH : 0) + 8,
+                  top: (widget.showHeader ? _headerH : 0) +
+                      (_c.stormMotion != null ? 36 : 8),
                   child: _tilesNote(shared),
                 ),
               ],
@@ -596,6 +608,129 @@ class RadarPaneState extends State<RadarPane> {
         ),
       );
     });
+  }
+
+  /// Which storm motion storm-relative velocity is subtracting, and from
+  /// where. The picture depends on it entirely, so it is on the map rather
+  /// than in a menu; a tap sets it by hand (#70).
+  Widget _stormMotionChip(StormMotion m) {
+    final assumed = m.source == StormMotionSource.assumed;
+    return Semantics(
+      button: true,
+      label: '${m.label}. Change storm motion',
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => unawaited(_editStormMotion()),
+          child: Container(
+            constraints: BoxConstraints(
+              minHeight: Wx.touch ? Wx.minTouch : 0,
+              maxWidth: math.max(120, _paneSize.width - 60),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: Wx.bg1.withValues(alpha: 0.88),
+              border: Border.all(color: assumed ? Wx.warn : Wx.line),
+              borderRadius: BorderRadius.circular(3),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.navigation,
+                  size: 12,
+                  color: assumed ? Wx.warn : Wx.textDim,
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    m.label,
+                    style: Wx.labelDim,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editStormMotion() async {
+    final current = _c.stormMotion ?? assumedStormMotion;
+    final text = TextEditingController(
+      text: '${current.fromDeg.round() % 360}/${current.speedKt.round()}',
+    );
+    String? problem;
+    // null: cancelled. A motion: use it. [_automatic]: go back to NOAA's.
+    final chosen = await showDialog<Object>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialog) {
+          void submit() {
+            final m = parseUserStormMotion(text.text);
+            if (m == null) {
+              setDialog(() => problem =
+                  'Type the direction it comes from and the speed in knots, '
+                  'like 240/25');
+              return;
+            }
+            Navigator.of(context).pop(m);
+          }
+
+          return AlertDialog(
+            backgroundColor: Wx.bg1,
+            shape: RoundedRectangleBorder(
+              side: BorderSide(color: Wx.line),
+              borderRadius: BorderRadius.zero,
+            ),
+            title: Text('Storm motion', style: Wx.label),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Storm-relative velocity subtracts this from the wind. '
+                  'Normally it is the mean motion of the storms NOAA is '
+                  'tracking, or the sounding\'s estimate when none are.',
+                  style: Wx.labelDim,
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: text,
+                  autofocus: true,
+                  style: Wx.label,
+                  decoration: InputDecoration(
+                    labelText: 'From degrees / knots',
+                    hintText: '240/25',
+                    errorText: problem,
+                    errorMaxLines: 3,
+                  ),
+                  onSubmitted: (_) => submit(),
+                ),
+              ],
+            ),
+            actions: [
+              if (_c.userStormMotion != null)
+                WxButton(
+                  label: 'Automatic',
+                  onTap: () => Navigator.of(context).pop(_automatic),
+                ),
+              WxButton(
+                label: 'Cancel',
+                onTap: () => Navigator.of(context).pop(),
+              ),
+              WxButton(label: 'Use', color: Wx.accent, onTap: submit),
+            ],
+          );
+        },
+      ),
+    );
+    text.dispose();
+    if (!mounted || chosen == null) return;
+    _c.setStormMotion(chosen is StormMotion ? chosen : null);
   }
 
   /// Said over the map when its tiles are not loading, which otherwise looks
@@ -1718,3 +1853,6 @@ class _StationPlot extends StatelessWidget {
         ),
       );
 }
+
+/// The storm motion dialog's answer for "work it out again".
+const _automatic = Object();

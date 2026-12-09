@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../data/basemap_tiles.dart';
 import '../data/hydrometeor.dart';
+import '../data/storm_motion.dart';
 import '../data/terrain_tiles.dart';
 import '../data/user_files.dart';
 import '../src/rust/api/radar.dart';
@@ -123,11 +124,17 @@ class Volume3DScreen extends StatefulWidget {
 
   /// Tile URL of the basemap the user had on the map, draped on the ground.
   final String basemapUrl;
+
+  /// The storm motion the storm-relative field subtracts — the same one the
+  /// map pane would use (#70). Only asked for when that field is opened.
+  final Future<StormMotion> Function()? resolveStormMotion;
+
   const Volume3DScreen({
     super.key,
     required this.volumeBytes,
     required this.siteId,
     required this.basemapUrl,
+    this.resolveStormMotion,
   });
 
   @override
@@ -137,6 +144,16 @@ class Volume3DScreen extends StatefulWidget {
 class _Volume3DScreenState extends State<Volume3DScreen>
     with SingleTickerProviderStateMixin {
   _VolField _field = _volFields[0];
+
+  /// The storm motion the storm-relative field was opened with, once asked.
+  StormMotion? _stormMotion;
+
+  /// The motion beside the field's name, so the 3D view says what it
+  /// subtracted just as the map does.
+  String _motionNote() {
+    final m = _stormMotion;
+    return _field.moment == 'SRM' && m != null ? ', ${m.motionText}' : '';
+  }
   double _threshold = 10;
 
   /// Hydrometeor classes switched off in the key, by class id. Its own state
@@ -298,9 +315,15 @@ class _Volume3DScreenState extends State<Volume3DScreen>
       _error = null;
     });
     try {
+      var moment = _field.moment;
+      if (moment == 'SRM') {
+        final motion = _stormMotion ??=
+            await widget.resolveStormMotion?.call() ?? assumedStormMotion;
+        moment = motion.engineMoment;
+      }
       final info = await volume3DOpen(
         data: widget.volumeBytes,
-        moment: _field.moment,
+        moment: moment,
         threshold: _threshold,
         // Sent at open rather than after it, so coming back to the classified
         // field cannot flash one frame with the switched-off classes drawn.
@@ -745,6 +768,7 @@ class _Volume3DScreenState extends State<Volume3DScreen>
                   ),
                   Text(
                     '${widget.siteId} · ${_field.label}'
+                    '${_motionNote()}'
                     '${_gpu ? '' : ' (CPU orbit)'}',
                     style: const TextStyle(fontSize: 14),
                   ),
