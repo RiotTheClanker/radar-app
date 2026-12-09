@@ -29,6 +29,7 @@ import '../src/rust/api/radar.dart';
 import '../src/rust/api/radar.dart' as engine;
 import '../ui/pane_models.dart';
 import '../ui/workspace_state.dart';
+import 'frame_loading.dart';
 
 /// What the controller needs to know about the pane's map.
 ///
@@ -635,12 +636,13 @@ class PaneController extends ChangeNotifier {
     if (keys.isEmpty) {
       throw Exception('no recent $productCode data for ${_site.icao}');
     }
-    _pendingNewestKey = keys.last;
-    return Future.wait(keys.map((key) async {
+    // Level 3 files are small, so most of a loop can come at once.
+    final loaded = await loadInOrder(keys, (key) async {
       final bytes = await fetchSiteLevel3(site, key);
       final frame = await renderLevel3Frame(data: bytes, imageSize: 1024);
       return DisplayFrame(frame, MemoryImage(frame.png), bytes);
-    }));
+    }, concurrency: 6);
+    return _keepNewest(loaded);
   }
 
   /// Frames from an addon's open-format source: whatever someone else's
@@ -662,12 +664,12 @@ class PaneController extends ChangeNotifier {
       throw Exception('no ${_product.bareShort} files from ${site.icao}\'s '
           'open source');
     }
-    _pendingNewestKey = keys.last;
-    return Future.wait(keys.map((key) async {
+    final loaded = await loadInOrder(keys, (key) async {
       final bytes = await fetchSiteOpen(site, key);
       final frame = await renderOpenFrame(data: bytes, imageSize: 1024);
       return DisplayFrame(frame, MemoryImage(frame.png), bytes);
-    }));
+    }, concurrency: 4);
+    return _keepNewest(loaded);
   }
 
   /// The national mosaic is one CONUS grid per file; decode covers the whole
@@ -678,9 +680,7 @@ class PaneController extends ChangeNotifier {
       before: shared.historyTime,
     );
     if (keys.isEmpty) throw Exception('no recent MRMS mosaics');
-    _pendingNewestKey = keys.last;
-    final frames = <DisplayFrame>[];
-    for (final key in keys) {
+    final loaded = await loadInOrder(keys, (key) async {
       final bytes = await fetchMosaic(key);
       final frame = await renderMrmsView(
         data: bytes,
@@ -691,9 +691,9 @@ class PaneController extends ChangeNotifier {
         width: 1400,
         height: 900,
       );
-      frames.add(DisplayFrame(frame, MemoryImage(frame.png), bytes));
-    }
-    return frames;
+      return DisplayFrame(frame, MemoryImage(frame.png), bytes);
+    });
+    return _keepNewest(loaded);
   }
 
   /// The recent-volume listing for this pane's site, shared so four panes
@@ -716,22 +716,33 @@ class PaneController extends ChangeNotifier {
     if (keys.isEmpty) {
       throw Exception('no recent Level 2 volumes for ${_site.icao}');
     }
-    _pendingNewestKey = keys.last;
-    final frames = <DisplayFrame>[];
-    for (final key in keys) {
+    final moment = _product.l2Moment!;
+    final tilt = _product.hasTilts ? _tilt : 0;
+    final loaded = await loadInOrder(keys, (key) async {
       // Shared across panes: the L2 products a 2x2 compares all read the
       // same volume, so this is one download for all of them.
       final bytes =
           await shared.volume(key, () => fetchSiteLevel2(site, key));
       final frame = await renderLevel2Frame(
         data: bytes,
-        moment: _product.l2Moment!,
-        elevationIndex: _product.hasTilts ? _tilt : 0,
+        moment: moment,
+        elevationIndex: tilt,
         imageSize: 1024,
       );
-      frames.add(DisplayFrame(frame, MemoryImage(frame.png), bytes));
-    }
-    return frames;
+      return DisplayFrame(frame, MemoryImage(frame.png), bytes);
+    });
+    return _keepNewest(loaded);
+  }
+
+  /// The frames that loaded, with the newest of them recorded as what is on
+  /// screen.
+  ///
+  /// The newest *loaded* key, not the newest listed: if the newest file was
+  /// the one that failed, recording its key would make the refresh clock
+  /// believe it was already shown and never try it again.
+  List<DisplayFrame> _keepNewest(List<(String, DisplayFrame)> loaded) {
+    _pendingNewestKey = loaded.last.$1;
+    return [for (final (_, f) in loaded) f];
   }
 
   /// Fetch NOAA's storm tracks for this site.
