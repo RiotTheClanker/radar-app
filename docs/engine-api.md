@@ -79,6 +79,13 @@ else the mean of NOAA's tracked storms (STI), else the nearest sounding's
 Bunkers estimate. A bare `SRM` still renders, with the old fixed 240° at
 12 m/s; a malformed motion is an error rather than a silent default.
 
+Level 2 velocity is what the radar measured, before the NWS unfolds it, so
+anything faster than the cut's Nyquist velocity arrives folded to the wrong
+sign. `VEL`, `SRM` and `ROT` (map, cursor and 3D) are unfolded first by
+`process::dealias::dealias_region`: a region-based method like Py-ART's,
+with a wind fitted from the main echo to place detached echoes on the right
+fold. Each map cut is kept with its volume once unfolded.
+
 **Read a value**
 | Function | Notes |
 |---|---|

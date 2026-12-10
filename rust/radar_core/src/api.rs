@@ -316,6 +316,42 @@ fn parse_moment(moment: &str) -> Result<(&str, Option<StormMotion>), String> {
     ))
 }
 
+/// One velocity cut, unfolded. Level 2 velocity is what the RDA measured,
+/// before the RPG dealiases it, so anything faster than the cut's Nyquist
+/// velocity arrives folded to the wrong sign; the strongest side of a
+/// tornado couplet is the usual victim. A cut with no Nyquist velocity in
+/// the file comes back as measured. Kept with the volume once worked out
+/// (a few tens of milliseconds a cut), so panning and zooming stay quick.
+fn dealiased_velocity(vol: &level2::Level2Volume, index: usize) -> Result<Sweep, String> {
+    let key = ("dealiased VEL", index);
+    if let Some(s) = vol.derived.lock().unwrap().get(&key) {
+        return Ok((**s).clone());
+    }
+    let (s, nyq) = vol
+        .sweep_and_nyquist("VEL", index)
+        .ok_or_else(|| format!("VEL cut {index} not in volume"))?;
+    let s = crate::process::dealias::dealias_region(&s, nyq);
+    vol.derived.lock().unwrap().insert(key, std::sync::Arc::new(s.clone()));
+    Ok(s)
+}
+
+/// Every velocity cut, unfolded, lowest elevation first. Only cuts already
+/// unfolded for the map are reused; the rest are not kept, since a whole
+/// volume of them would be tens of megabytes held for one 3D open.
+fn dealiased_velocity_cuts(vol: &level2::Level2Volume) -> Vec<Sweep> {
+    let mut out: Vec<Sweep> = (0..vol.cuts_for("VEL").len())
+        .filter_map(|i| {
+            if let Some(s) = vol.derived.lock().unwrap().get(&("dealiased VEL", i)) {
+                return Some((**s).clone());
+            }
+            let (s, nyq) = vol.sweep_and_nyquist("VEL", i)?;
+            Some(crate::process::dealias::dealias_region(&s, nyq))
+        })
+        .collect();
+    out.sort_by(|a, b| a.elevation_deg.total_cmp(&b.elevation_deg));
+    out
+}
+
 /// Resolve a real or derived moment into a renderable sweep.
 fn level2_sweep(
     vol: &level2::Level2Volume,
@@ -324,21 +360,14 @@ fn level2_sweep(
 ) -> Result<Sweep, String> {
     let (moment, motion) = parse_moment(moment)?;
     match moment {
+        "VEL" => dealiased_velocity(vol, index),
         "SRM" => {
-            // This is the velocity the RDA sent, before the RPG's dealiasing,
-            // so a gate that aliased stays aliased here too. process::dealias
-            // is not applied: it has not been checked against a known
-            // aliased case, and a wrong unfold is worse than an honest fold.
-            let (s, _nyq) = vol
-                .sweep_and_nyquist("VEL", index)
-                .ok_or_else(|| format!("VEL cut {index} not in volume"))?;
+            let s = dealiased_velocity(vol, index)?;
             let m = motion.unwrap_or(DEFAULT_STORM_MOTION);
             Ok(crate::process::storm_relative(&s, m.from_deg, m.speed_ms))
         }
         "ROT" => {
-            let (s, _nyq) = vol
-                .sweep_and_nyquist("VEL", index)
-                .ok_or_else(|| format!("VEL cut {index} not in volume"))?;
+            let s = dealiased_velocity(vol, index)?;
             Ok(crate::process::azimuthal_shear(&s))
         }
         "CREF" | "VIL" | "ET" => {
@@ -625,12 +654,13 @@ pub fn volume3d_open(
         "HCA" => vol.all_sweeps("REF"),
         "SRM" => {
             let m = motion.unwrap_or(DEFAULT_STORM_MOTION);
-            vol.all_sweeps("VEL")
+            dealiased_velocity_cuts(&vol)
                 .iter()
                 .map(|s| crate::process::storm_relative(s, m.from_deg, m.speed_ms))
                 .collect::<Vec<_>>()
         }
-        m @ ("VEL" | "ZDR" | "RHO") => vol.all_sweeps(m),
+        "VEL" => dealiased_velocity_cuts(&vol),
+        m @ ("ZDR" | "RHO") => vol.all_sweeps(m),
         _ => vol.all_sweeps("REF"),
     };
     let categorical = moment == "HCA";

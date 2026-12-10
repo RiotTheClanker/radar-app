@@ -1,6 +1,7 @@
 //! On-device derived products: dealiasing, storm-relative motion, and
 //! volume-integrated products (composite reflectivity, VIL, echo tops).
 
+pub mod dealias;
 pub mod grid3d;
 pub mod hca;
 pub mod hca_grade;
@@ -17,57 +18,6 @@ fn value(sweep: &Sweep, raw: u16) -> Option<f32> {
         crate::level3::BinValue::Value(v) => Some(v),
         _ => None,
     }
-}
-
-/// Simple radial-continuity velocity dealiasing.
-///
-/// Walks each radial outward keeping a running reference velocity; when a
-/// gate jumps by more than the Nyquist interval it is unfolded by the
-/// multiple of 2·Vn that brings it closest to the reference. The first valid
-/// gate of each radial is seeded from the previous radial for azimuthal
-/// continuity.
-pub fn dealias(sweep: &mut Sweep, nyquist_ms: f32) {
-    if nyquist_ms <= 0.0 {
-        return;
-    }
-    let (scale, offset) = match sweep.decoder {
-        ValueDecoder::ScaleOffset { scale, offset } => (scale, offset),
-        _ => return,
-    };
-    let vn2 = 2.0 * nyquist_ms;
-    let mut prev_radial_seed: Option<f32> = None;
-
-    for radial in &mut sweep.radials {
-        let mut reference: Option<f32> = prev_radial_seed;
-        let mut first_valid: Option<f32> = None;
-        let n = radial.data.len();
-        for i in 0..n {
-            let raw = radial.data.get(i).unwrap_or(0);
-            if raw <= 1 {
-                continue;
-            }
-            let mut v = (raw as f32 - offset) / scale;
-            if let Some(r) = reference {
-                if (v - r).abs() > nyquist_ms {
-                    let k = ((r - v) / vn2).round();
-                    v += k * vn2;
-                }
-            }
-            if first_valid.is_none() {
-                first_valid = Some(v);
-            }
-            reference = Some(v);
-            let new_raw = (v * scale + offset).round();
-            let new_raw = new_raw.clamp(2.0, 65535.0) as u16;
-            match &mut radial.data {
-                GateData::U8(d) => d[i] = new_raw.min(255) as u8,
-                GateData::U16(d) => d[i] = new_raw,
-            }
-        }
-        prev_radial_seed = first_valid;
-    }
-    // Dealiased values can exceed the original raw range.
-    sweep.max_raw = 65535.min(sweep.max_raw as u32 * 4) as u16;
 }
 
 /// Subtract the radial component of a storm motion vector from a velocity

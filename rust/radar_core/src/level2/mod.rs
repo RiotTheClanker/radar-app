@@ -48,6 +48,9 @@ pub struct Level2Volume {
     sweeps: BTreeMap<(u8, String), MomentSweep>,
     /// elevation_number -> nyquist velocity (m/s), for Doppler cuts.
     pub nyquist: BTreeMap<u8, f32>,
+    /// Sweeps worked out from this volume (dealiased velocity), kept so a
+    /// pan or zoom does not redo them: (what, cut index) -> sweep.
+    pub derived: std::sync::Mutex<BTreeMap<(&'static str, usize), std::sync::Arc<Sweep>>>,
 }
 
 /// Metadata about one available cut for a moment.
@@ -183,6 +186,7 @@ fn parse_with_threads(data: &[u8], threads: usize) -> Result<Level2Volume> {
         vcp: 0,
         sweeps: BTreeMap::new(),
         nyquist: BTreeMap::new(),
+        derived: Default::default(),
     };
 
     // Find the compressed records first, then decompress them a batch at a
