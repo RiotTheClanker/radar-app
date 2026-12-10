@@ -1,4 +1,4 @@
-<!-- version: v0.3.3 -->
+<!-- version: v0.3.4 -->
 <!--
   The notes for the NEXT release. CI reads this file at tag time and refuses
   to publish if the version marker above does not match the tag, so update
@@ -6,42 +6,30 @@
   GitHub's generated commit list is appended below whatever is written here.
 -->
 
-### Android: uninstall once, then updates just work
+### Storm-relative velocity now uses the real storm motion
 
-Android builds are now signed with one permanent key. Earlier releases used a
-key that changed on every build, which is why updating in place usually
-failed. Android won't install this release over an older one, so **uninstall
-the old app once before installing 0.3.3**. From here on, updates install over
-the top.
+Storm-relative velocity used to subtract one fixed motion (from 240° at
+12 knots) for every storm, so on most days rotation was harder to see than it
+should be. It now subtracts the storms' actual motion, taken in this order:
 
-### Faster loops and loading
+- the motion you type in yourself, if you've set one;
+- the mean motion of the storms NOAA is tracking on that radar;
+- an estimate from the nearest weather balloon sounding;
+- the old fixed value, only when none of those is available, and labelled as
+  assumed.
 
-- Looping Level 2 scans no longer re-reads every scan on each pass, so a
-  four-frame loop steps through in a fraction of the time.
-- Loop frames now download a few at a time instead of one after another,
-  newest first.
+A label on the map shows which motion is in use and where it came from. Tap it
+to type your own direction and speed, or to go back to Automatic.
 
-### Kinder to your battery and data
+On archived scans of the Mayfield, Kentucky tornado (2021) and Hurricane
+Beryl's tornadoes in Louisiana (2024), the app's storm motion came within 4°
+and 2 knots of the one the National Weather Service used.
 
-- When the app is minimised, in the background or the screen is off, it stops
-  checking for new scans, alerts and lightning. When you come back it catches
-  up straight away.
-- Downloads now give up after a set time instead of waiting forever on a bad
-  connection, so the next refresh can try again.
+### Velocity is unfolded
 
-### Fixes
-
-- Watches and advisories no longer blink off the map once a minute when the
-  alert list refreshes.
-- Lightning reconnects by itself if the feed goes quiet, instead of silently
-  stopping until the app is restarted.
-- On busy lightning days elsewhere in the world, the full 20 minutes of
-  strikes now stays on the map where you're looking.
-- If the map's background tiles can't load, the map now says so instead of
-  staying black.
-
-### Easier to use on a phone and with a screen reader
-
-- Toolbar and loop buttons are larger on phones.
-- Buttons are announced by name to TalkBack and desktop screen readers,
-  including whether a toggle is on.
+Doppler radar can only measure speeds up to a limit, and faster winds "fold
+over" and show with the wrong sign, which can hide or fake rotation. Velocity,
+storm-relative velocity and rotation are now unfolded before they're drawn.
+Checked against the National Weather Service's own processed velocity on the
+same two storms, wrongly folded gates dropped from 2,930 to 20 and from 4,130
+to 3. The 3D view gets the same unfolding.
