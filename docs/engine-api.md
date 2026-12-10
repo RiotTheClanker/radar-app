@@ -69,6 +69,23 @@ map, not a substitute for reading them.
 | `open_color_scale` | The key for an open-format file: its own `colors`, or its product's palette |
 | `level2_cuts` | Elevation angles available for a moment |
 
+Every Level 2 call takes a moment name: `REF`, `VEL`, `SW`, `ZDR`, `PHI`,
+`RHO`, or one of the derived `SRM`, `ROT`, `CREF`, `VIL`, `ET`.
+Storm-relative velocity carries the storm motion it subtracts in the name,
+as `SRM@<from_deg>/<speed_ms>` (e.g. `SRM@240/12.0`: from 240° at 12 m/s),
+so the frame, viewport, sample, cursor and 3D paths all get it alike. The
+app works the motion out in `lib/data/storm_motion.dart`: one set by hand,
+else the mean of NOAA's tracked storms (STI), else the nearest sounding's
+Bunkers estimate. A bare `SRM` still renders, with the old fixed 240° at
+12 m/s; a malformed motion is an error rather than a silent default.
+
+Level 2 velocity is what the radar measured, before the NWS unfolds it, so
+anything faster than the cut's Nyquist velocity arrives folded to the wrong
+sign. `VEL`, `SRM` and `ROT` (map, cursor and 3D) are unfolded first by
+`process::dealias::dealias_region`: a region-based method like Py-ART's,
+with a wind fitted from the main echo to place detached echoes on the right
+fold. Each map cut is kept with its volume once unfolded.
+
 **Read a value**
 | Function | Notes |
 |---|---|

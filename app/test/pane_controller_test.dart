@@ -15,6 +15,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:radar_app/data/nexrad_sites.g.dart';
+import 'package:radar_app/data/storm_motion.dart';
 import 'package:radar_app/src/rust/api/radar.dart';
 import 'package:radar_app/state/pane_controller.dart';
 import 'package:radar_app/ui/pane_models.dart';
@@ -417,6 +418,33 @@ void main() {
 
     test('no frames, no area', () {
       expect(loopDataBounds(const []), isNull);
+    });
+  });
+  group('storm motion (#70)', () {
+    test('only a storm-relative pane has one', () {
+      expect(c.isStormRelative, isFalse);
+      expect(c.stormMotion, isNull);
+    });
+
+    test('a motion set by hand on another product is kept, with no reload',
+        () {
+      const m = StormMotion(220, 30, StormMotionSource.user);
+      c.setStormMotion(m);
+      expect(c.userStormMotion, m);
+      // Reflectivity does not depend on it, so nothing is refetched.
+      expect(c.loading, isFalse);
+      expect(changed, 1);
+      // Setting the same motion again is not a change.
+      c.setStormMotion(m);
+      expect(changed, 1);
+      c.setStormMotion(null);
+      expect(c.userStormMotion, isNull);
+    });
+
+    test('the user motion wins without touching the network', () async {
+      const m = StormMotion(180, 12, StormMotionSource.user);
+      c.setStormMotion(m);
+      expect(await c.resolveStormMotion(), m);
     });
   });
 }

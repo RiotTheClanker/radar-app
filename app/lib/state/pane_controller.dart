@@ -24,6 +24,9 @@ import 'package:latlong2/latlong.dart';
 import '../data/mrms_fetcher.dart';
 import '../data/nexrad_sites.g.dart';
 import '../data/radar_source.dart';
+import '../data/sounding_fetcher.dart';
+import '../data/sounding_indices.dart';
+import '../data/storm_motion.dart';
 import '../data/user_files.dart';
 import '../src/rust/api/radar.dart';
 import '../src/rust/api/radar.dart' as engine;
@@ -153,6 +156,20 @@ class PaneController extends ChangeNotifier {
   List<MesoHit> _mesos = [];
   bool _tracksBusy = false;
 
+  /// Storm motion for storm-relative velocity (#70). [_framesMotion] is the
+  /// one the frames on screen were rendered with, so the label, the viewport
+  /// render and the cursor all agree with the picture even while a newer
+  /// load is resolving a different motion. [_pendingMotion] is the in-flight
+  /// load's, promoted with its frames.
+  StormMotion? _userMotion;
+  StormMotion? _framesMotion;
+  StormMotion? _pendingMotion;
+
+  /// The last sounding estimate, keyed by launch site and three-hour slot,
+  /// so a refresh every few minutes does not refetch a balloon launched
+  /// hours ago.
+  (String, StormMotion?)? _soundingMotionCache;
+
   bool _loading = false;
   String? _error;
   int _loadGeneration = 0;
@@ -275,6 +292,22 @@ class PaneController extends ChangeNotifier {
 
   List<DisplayFrame> get frames => List.unmodifiable(_frames);
   int get frameCountLoaded => _frames.length;
+
+  /// Whether this pane shows storm-relative velocity.
+  bool get isStormRelative => _product.l2Moment == 'SRM';
+
+  /// The storm motion the storm-relative frames on screen subtract, or null
+  /// when the pane is not showing storm-relative velocity.
+  StormMotion? get stormMotion => isStormRelative ? _framesMotion : null;
+
+  /// The motion set by hand, or null when it is worked out automatically.
+  StormMotion? get userStormMotion => _userMotion;
+
+  /// The moment the engine renders the frames on screen with. For
+  /// storm-relative velocity it carries the storm motion.
+  String get _l2Moment => isStormRelative
+      ? (_framesMotion ?? assumedStormMotion).engineMoment
+      : _product.l2Moment!;
 
   List<StormTrack> get stormTracks => List.unmodifiable(_stormTracks);
   List<MesoHit> get mesos => List.unmodifiable(_mesos);
@@ -431,6 +464,18 @@ class PaneController extends ChangeNotifier {
     unawaited(loadFrames());
   }
 
+  /// Set the storm motion by hand, or pass null to go back to working it
+  /// out from NOAA's storm tracks and the sounding.
+  ///
+  /// Kept for the pane, not the session's other panes: two panes are often
+  /// on two different storms.
+  void setStormMotion(StormMotion? motion) {
+    if (motion == _userMotion) return;
+    _userMotion = motion;
+    _notifyAll();
+    if (isStormRelative) unawaited(loadFrames());
+  }
+
   void toggleCursor() {
     _cursor = !_cursor;
     if (!_cursor) {
@@ -508,6 +553,7 @@ class PaneController extends ChangeNotifier {
     final generation = ++_loadGeneration;
     _loading = true;
     _error = null;
+    _pendingMotion = null;
     _notifyAll();
     try {
       final frames = _isOpen
@@ -515,7 +561,7 @@ class PaneController extends ChangeNotifier {
           : _product.isMrms
               ? await _loadMrmsFrames()
               : _product.isLevel2
-                  ? await _loadLevel2Frames()
+                  ? await _loadLevel2Frames(generation)
                   : await _loadLevel3Frames();
       if (generation != _loadGeneration || _disposed) return;
       for (final f in frames) {
@@ -525,6 +571,7 @@ class PaneController extends ChangeNotifier {
       if (generation != _loadGeneration || _disposed) return;
       _frames = frames;
       _framesSite = _site.icao;
+      _framesMotion = _pendingMotion;
       _newestKey = _pendingNewestKey;
       _loading = false;
       if (!_isolated) shared.reportFrames(paneId, frames.length);
@@ -709,14 +756,21 @@ class PaneController extends ChangeNotifier {
 
   /// Level 2 volumes are big (5-15 MB), so cap the loop length and share the
   /// raw bytes so tilt/moment switches don't re-download.
-  Future<List<DisplayFrame>> _loadLevel2Frames() async {
+  Future<List<DisplayFrame>> _loadLevel2Frames(int generation) async {
     final count = math.min(frameCount, 4);
     final site = _site;
     final keys = await volumeKeys(count);
     if (keys.isEmpty) {
       throw Exception('no recent Level 2 volumes for ${_site.icao}');
     }
-    final moment = _product.l2Moment!;
+    var moment = _product.l2Moment!;
+    if (moment == 'SRM') {
+      final motion = await resolveStormMotion();
+      // Only the newest load gets to say which motion the next frames use;
+      // a slower one that was overtaken would otherwise label them.
+      if (generation == _loadGeneration) _pendingMotion = motion;
+      moment = motion.engineMoment;
+    }
     final tilt = _product.hasTilts ? _tilt : 0;
     final loaded = await loadInOrder(keys, (key) async {
       // Shared across panes: the L2 products a 2x2 compares all read the
@@ -743,6 +797,87 @@ class PaneController extends ChangeNotifier {
   List<DisplayFrame> _keepNewest(List<(String, DisplayFrame)> loaded) {
     _pendingNewestKey = loaded.last.$1;
     return [for (final (_, f) in loaded) f];
+  }
+
+  /// The storm motion storm-relative velocity should subtract, best source
+  /// first (#70):
+  ///
+  /// 1. one set by hand in the pane;
+  /// 2. the mean motion of the storms NOAA's storm tracking (SCIT, published
+  ///    as Level 3 STI) is following at this radar — what the NWS's own
+  ///    storm-relative product uses;
+  /// 3. the Bunkers right-mover estimate from the nearest weather balloon,
+  ///    for when nothing is being tracked;
+  /// 4. [assumedStormMotion], labelled as assumed.
+  ///
+  /// Every step that needs the network fails quietly into the next: a
+  /// storm-relative picture with a worse motion, said on screen, beats no
+  /// picture.
+  Future<StormMotion> resolveStormMotion() async {
+    final user = _userMotion;
+    if (user != null) return user;
+    final site = _site;
+    StormMotion? tracks;
+    try {
+      final keys = await listSiteLevel3(
+        site,
+        'NST',
+        count: 1,
+        before: shared.historyTime,
+      );
+      if (keys.isNotEmpty) {
+        final bytes = await fetchSiteLevel3(site, keys.last);
+        final cells = await engine.stormTracks(data: bytes);
+        tracks = meanTrackedMotion([
+          for (final c in cells)
+            (headingDeg: c.headingDeg, speedKt: c.speedKt, tracked: c.tracked),
+        ]);
+      }
+    } catch (_) {
+      // No tracks: the sounding is next.
+    }
+    return pickStormMotion(
+      tracks: tracks,
+      sounding: tracks == null ? await _soundingStormMotion(site) : null,
+    );
+  }
+
+  /// The nearest sounding's Bunkers right-mover motion, or null when there
+  /// is no launch site near enough to speak for this radar, or no sounding.
+  Future<StormMotion?> _soundingStormMotion(NexradSite site) async {
+    final raob = nearestRaobSite(site.lat, site.lon);
+    // Past this the balloon is sampling a different airmass.
+    if (raobDistanceKm(site.lat, site.lon, raob) > 400) return null;
+    final at = (shared.historyTime ?? DateTime.now()).toUtc();
+    const slotMs = 3 * 60 * 60 * 1000;
+    final slot = at.millisecondsSinceEpoch ~/ slotMs;
+    final key = '${raob.id}|$slot';
+    final cached = _soundingMotionCache;
+    if (cached != null && cached.$1 == key) return cached.$2;
+    try {
+      final sounding = await fetchSounding(raob.id, now: at);
+      StormMotion? out;
+      if (sounding != null) {
+        final i = computeIndices(sounding);
+        final dir = i.stormDirDeg, kt = i.stormKt;
+        if (dir != null && kt != null) {
+          final t = sounding.time;
+          out = StormMotion(
+            dir,
+            kt,
+            StormMotionSource.sounding,
+            detail: t == null
+                ? raob.id
+                : '${raob.id} ${t.toUtc().hour.toString().padLeft(2, '0')}Z',
+          );
+        }
+      }
+      _soundingMotionCache = (key, out);
+      return out;
+    } catch (_) {
+      // Not cached: a failed fetch is worth trying again next scan.
+      return null;
+    }
   }
 
   /// Fetch NOAA's storm tracks for this site.
@@ -854,7 +989,7 @@ class PaneController extends ChangeNotifier {
           : _product.isLevel2
           ? await inspectOpenLevel2(
               data: frame.raw,
-              moment: _product.l2Moment!,
+              moment: _l2Moment,
               elevationIndex: _product.hasTilts ? _tilt : 0,
             )
           : await inspectOpenLevel3(data: frame.raw);
@@ -1015,7 +1150,7 @@ class PaneController extends ChangeNotifier {
           : _product.isLevel2
           ? await sampleLevel2(
               data: frame.raw,
-              moment: _product.l2Moment!,
+              moment: _l2Moment,
               elevationIndex: _product.hasTilts ? _tilt : 0,
               lat: p.latitude,
               lon: p.longitude,
@@ -1257,7 +1392,7 @@ class PaneController extends ChangeNotifier {
             : _product.isLevel2
                 ? await renderLevel2View(
                     data: f.raw,
-                    moment: _product.l2Moment!,
+                    moment: _l2Moment,
                     elevationIndex: _product.hasTilts ? _tilt : 0,
                     north: box.n,
                     south: box.s,
