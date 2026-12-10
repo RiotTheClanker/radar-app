@@ -183,7 +183,7 @@ Package a `.deb`:
 
 ```
 cd app && flutter build linux --release && cd ..
-./packaging/build-deb.sh 0.3.3   # the version you are packaging
+./packaging/build-deb.sh 0.3.4   # the version you are packaging
 ```
 
 Full setup, the test commands, code generation and the release process are in
