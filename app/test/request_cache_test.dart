@@ -123,4 +123,85 @@ void main() {
       ]);
     });
   });
+
+  group('RadarFiles', () {
+    // Counts downloads per file, the way the network would see them.
+    final downloads = <String, int>{};
+    Future<Uint8List> Function() download(String key) => () async {
+      downloads[key] = (downloads[key] ?? 0) + 1;
+      return Uint8List.fromList(key.codeUnits);
+    };
+
+    setUp(downloads.clear);
+
+    // What a pane does on each switch: list, then ask for every file.
+    Future<void> showMosaic(RadarFiles f, List<String> keys) =>
+        Future.wait([for (final k in keys) f.mosaics.get(k, download(k))]);
+    Future<void> showLocal(RadarFiles f, List<String> keys) =>
+        Future.wait([for (final k in keys) f.level3.get(k, download(k))]);
+
+    final mosaics = [
+      for (var m = 0; m < 6; m++)
+        'CONUS/MergedReflectivityQCComposite_00.50/20261217/'
+            'MRMS_MergedReflectivityQCComposite_00.50_20261217-03${m}000.grib2.gz',
+    ];
+    final local = [
+      for (var m = 0; m < 12; m++)
+        'LSX_N0B_2026_12_17_03_${(m * 5).toString().padLeft(2, '0')}_00',
+    ];
+
+    test('zooming out and in again downloads each file once', () async {
+      final f = RadarFiles();
+
+      // Local radar, zoom out to the mosaic, back in, out, in.
+      await showLocal(f, local);
+      await showMosaic(f, mosaics);
+      await showLocal(f, local);
+      await showMosaic(f, mosaics);
+      await showLocal(f, local);
+
+      expect(downloads.length, mosaics.length + local.length);
+      expect(
+        downloads.values.every((n) => n == 1),
+        isTrue,
+        reason: 'a file already held was downloaded again: $downloads',
+      );
+    });
+
+    test('only the newest scan downloads when the loop moves on', () async {
+      final f = RadarFiles();
+      await showMosaic(f, mosaics);
+
+      // Two minutes later the listing has one new mosaic and one fewer old.
+      const newest =
+          'CONUS/MergedReflectivityQCComposite_00.50/20261217/'
+          'MRMS_MergedReflectivityQCComposite_00.50_20261217-040000.grib2.gz';
+      await showMosaic(f, [...mosaics.skip(1), newest]);
+
+      expect(downloads[newest], 1);
+      expect(downloads.length, mosaics.length + 1);
+      expect(downloads.values.every((n) => n == 1), isTrue);
+    });
+
+    test('mosaics and Level 3 do not push out the Level 2 volumes', () async {
+      final f = RadarFiles();
+      await f.volumes.get('KLSX20261217_031000_V06', download('vol'));
+
+      for (var i = 0; i < 40; i++) {
+        await f.mosaics.get('mosaic-$i', download('mosaic-$i'));
+        await f.level3.get('l3-$i', download('l3-$i'));
+      }
+
+      expect(f.volumes['KLSX20261217_031000_V06'], isNotNull);
+      expect(f.mosaics.length, lessThanOrEqualTo(f.mosaics.maxEntries));
+      expect(f.level3.length, 40);
+    });
+
+    test('the caches are big enough for the loops the app shows', () {
+      final f = RadarFiles();
+      // Six mosaics a loop; four panes of a 12-frame Level 3 loop.
+      expect(f.mosaics.maxEntries, greaterThanOrEqualTo(6));
+      expect(f.level3.maxEntries, greaterThanOrEqualTo(4 * 12));
+    });
+  });
 }
