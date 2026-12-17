@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 
 import 'data/identity.dart';
 import 'src/rust/frb_generated.dart';
+import 'state/perf_log.dart';
 import 'ui/workspace.dart';
 import 'ui/wx_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
+  startPerfLog();
   runApp(const RadarApp());
 }
 

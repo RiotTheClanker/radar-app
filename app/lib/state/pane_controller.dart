@@ -33,6 +33,7 @@ import '../src/rust/api/radar.dart' as engine;
 import '../ui/pane_models.dart';
 import '../ui/workspace_state.dart';
 import 'frame_loading.dart';
+import 'perf_log.dart';
 
 /// What the controller needs to know about the pane's map.
 ///
@@ -1431,6 +1432,7 @@ class PaneController extends ChangeNotifier {
     }
 
     final shown = shownFrame;
+    final clock = perfLogOn ? (Stopwatch()..start()) : null;
     final first = await renderOne(_frames[shown]);
     if (generation != _viewGeneration || _disposed) return;
     if (first != null) {
@@ -1440,13 +1442,27 @@ class PaneController extends ChangeNotifier {
       _frames[shown].bounds = bounds;
       _notify();
     }
+    if (clock != null) {
+      perfNote('redraw ${box.width}x${box.height}: frame on screen '
+          '${clock.elapsedMilliseconds} ms');
+    }
 
     final rest = [
       for (var i = 0; i < _frames.length; i++)
         if (i != shown) i,
     ];
     if (rest.isNotEmpty) {
-      final images = await Future.wait(rest.map((i) => renderOne(_frames[i])));
+      // Two at a time: each render already spreads across every core, and
+      // a pan that comes in meanwhile stops the rest from starting.
+      final frames = _frames;
+      final images = await renderAFewAtATime<int, MemoryImage>(
+        rest,
+        (i) => renderOne(frames[i]),
+        stillWanted: () =>
+            generation == _viewGeneration &&
+            !_disposed &&
+            identical(frames, _frames),
+      );
       if (generation != _viewGeneration || _disposed) return;
       await Future.wait([
         for (final img in images)
@@ -1460,6 +1476,10 @@ class PaneController extends ChangeNotifier {
         _frames[rest[k]].bounds = bounds;
       }
       _notify();
+      if (clock != null) {
+        perfNote('redraw: whole loop (${_frames.length} frames) '
+            '${clock.elapsedMilliseconds} ms');
+      }
     }
   }
 }

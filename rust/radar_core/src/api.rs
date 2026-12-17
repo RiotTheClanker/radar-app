@@ -785,7 +785,7 @@ pub fn render_mrms_view(
     width: u32,
     height: u32,
 ) -> Result<RadarFrame, String> {
-    let grid = crate::mrms::parse(&data, 3).map_err(|e| e.to_string())?;
+    let grid = decode_mosaic(&data)?;
     let table = ColorTable::reflectivity_default();
     let img = render::rasterize_latlon_view(&grid, &table, north, south, east, west, width, height)
         .ok_or_else(|| "empty view".to_string())?;
@@ -900,9 +900,21 @@ impl<T> LruCache<T> {
     }
 
     fn insert(&mut self, key: u64, v: std::sync::Arc<T>, bytes: usize) {
+        self.insert_within(key, v, bytes, VOLUME_CACHE_MAX, VOLUME_CACHE_BYTES);
+    }
+
+    /// [`Self::insert`] under limits of the caller's own.
+    fn insert_within(
+        &mut self,
+        key: u64,
+        v: std::sync::Arc<T>,
+        bytes: usize,
+        max_entries: usize,
+        max_bytes: usize,
+    ) {
         self.entries.retain(|(k, _, _)| *k != key);
         self.entries.push((key, v, bytes));
-        self.evict(VOLUME_CACHE_MAX, VOLUME_CACHE_BYTES);
+        self.evict(max_entries, max_bytes);
     }
 
     /// Drop the least recently used entries until both limits hold, never
@@ -915,6 +927,36 @@ impl<T> LruCache<T> {
             self.entries.remove(0);
         }
     }
+}
+
+/// Parsed national mosaics, for the same reason as [`VOLUME_MEMO`].
+///
+/// Every pan or zoom settle on the mosaic re-renders the whole loop, and each
+/// frame used to unzip and unpack its GRIB2 again: about 120 ms a frame,
+/// against under 10 ms to draw the view from a grid already held. Pooled
+/// grids are a few megabytes each, so a loop's worth costs little.
+static MOSAIC_MEMO: Mutex<LruCache<crate::mrms::LatLonGrid>> = Mutex::new(LruCache::new());
+
+/// A mosaic loop is six frames; two spare for the next scans as they land.
+const MOSAIC_CACHE_MAX: usize = 8;
+const MOSAIC_CACHE_BYTES: usize = 128 << 20;
+
+/// Parse an MRMS mosaic, reusing a recent one when the bytes match.
+fn decode_mosaic(data: &[u8]) -> Result<std::sync::Arc<crate::mrms::LatLonGrid>, String> {
+    let key = volume_key(data);
+    if let Some(g) = MOSAIC_MEMO.lock().unwrap().get(key) {
+        return Ok(g);
+    }
+    let grid = std::sync::Arc::new(crate::mrms::parse(data, 3).map_err(|e| e.to_string())?);
+    let bytes = grid.data.len();
+    MOSAIC_MEMO.lock().unwrap().insert_within(
+        key,
+        grid.clone(),
+        bytes,
+        MOSAIC_CACHE_MAX,
+        MOSAIC_CACHE_BYTES,
+    );
+    Ok(grid)
 }
 
 /// Parse a Level 2 volume, reusing a recent one when the bytes match.

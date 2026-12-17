@@ -328,13 +328,15 @@ pub fn rasterize_sweep_view(
         *c = dlon_r.cos();
     }
 
-    for py in 0..h {
+    // One row of the image. Rows are independent, so they are shared out
+    // across the CPU's cores below: this is the step a pan waits for, and on
+    // one core a 1920x1080 view took about 90 ms.
+    let render_row = |py: usize, row: &mut [u8]| {
         // Row latitude via Mercator interpolation between the box edges.
         let ty = (py as f64 + 0.5) / h as f64;
         let lat = inv_merc_y(y_n + (y_s - y_n) * ty);
         let sin_lat = lat.sin();
         let cos_lat = lat.cos();
-        let row = &mut pixels[py * w * 4..(py + 1) * w * 4];
         // Both of these are fixed across the row as well.
         let a = sin_site * sin_lat;
         let b = cos_site * cos_lat;
@@ -380,7 +382,8 @@ pub fn rasterize_sweep_view(
             let o = px * 4;
             row[o..o + 4].copy_from_slice(&color);
         }
-    }
+    };
+    for_rows_in_parallel(&mut pixels, w, h, &render_row);
 
     Some(GeoImage {
         width,
@@ -391,6 +394,42 @@ pub fn rasterize_sweep_view(
         east,
         west,
     })
+}
+
+/// Run `render_row(y, row)` for every row of a `w` x `h` RGBA image, split
+/// into bands across the available cores.
+///
+/// Small images stay on the calling thread: below a few hundred thousand
+/// pixels, starting threads costs more than it saves.
+pub(crate) fn for_rows_in_parallel<F>(pixels: &mut [u8], w: usize, h: usize, render_row: &F)
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    let stride = w * 4;
+    if stride == 0 || h == 0 {
+        return;
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(16)
+        .min(h);
+    if threads <= 1 || w * h < 250_000 {
+        for (y, row) in pixels.chunks_mut(stride).enumerate() {
+            render_row(y, row);
+        }
+        return;
+    }
+    let band = h.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (b, chunk) in pixels.chunks_mut(band * stride).enumerate() {
+            scope.spawn(move || {
+                for (i, row) in chunk.chunks_mut(stride).enumerate() {
+                    render_row(b * band + i, row);
+                }
+            });
+        }
+    });
 }
 
 /// Give unclaimed azimuth slots to whichever neighbouring radial is nearer,
@@ -531,5 +570,38 @@ mod lut_tests {
         assert!(lut[3595] >= 0, "just before north");
         assert!(lut[0] >= 0, "due north itself");
         assert!(lut[3] >= 0, "just after north");
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::for_rows_in_parallel;
+
+    /// Every row is drawn exactly once, at its own place, whether the image
+    /// is split across threads or not.
+    #[test]
+    fn rows_land_where_they_belong() {
+        for (w, h) in [(3, 5), (1920, 1080), (1000, 999), (700, 1)] {
+            let mut pixels = vec![0u8; w * h * 4];
+            for_rows_in_parallel(&mut pixels, w, h, &|y, row: &mut [u8]| {
+                assert_eq!(row.len(), w * 4);
+                for (x, px) in row.chunks_mut(4).enumerate() {
+                    px[0] = (y % 251) as u8;
+                    px[1] = (x % 241) as u8;
+                    px[2] = px[2].wrapping_add(1);
+                    px[3] = 255;
+                }
+            });
+            for y in 0..h {
+                for x in 0..w {
+                    let o = (y * w + x) * 4;
+                    assert_eq!(
+                        &pixels[o..o + 4],
+                        &[(y % 251) as u8, (x % 241) as u8, 1, 255],
+                        "{w}x{h} at {x},{y}"
+                    );
+                }
+            }
+        }
     }
 }

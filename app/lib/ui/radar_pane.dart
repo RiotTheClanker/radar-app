@@ -936,7 +936,7 @@ class RadarPaneState extends State<RadarPane> {
           // zooming cannot change where they are — and refetching on every
           // gesture would be network for nothing.
           _viewDebounce = Timer(
-            const Duration(milliseconds: 350),
+            const Duration(milliseconds: 250),
             () {
               unawaited(_c.renderViewport());
               if (widget.shared.showCape) unawaited(_c.renderCape());

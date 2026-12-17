@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:radar_app/state/frame_loading.dart';
@@ -70,5 +71,64 @@ void main() {
 
   test('no keys means no frames, not an error', () async {
     expect(await loadInOrder<String>([], (k) async => k), isEmpty);
+  });
+
+  group('renderAFewAtATime', () {
+    test('returns every result in order', () async {
+      final got = await renderAFewAtATime<int, int>(
+        [5, 1, 4, 2],
+        (i) async {
+          await Future<void>.delayed(Duration(milliseconds: i));
+          return i * 10;
+        },
+        stillWanted: () => true,
+      );
+      expect(got, [50, 10, 40, 20]);
+    });
+
+    test('never has more than the limit running', () async {
+      var running = 0, most = 0;
+      await renderAFewAtATime<int, int>(
+        List.generate(12, (i) => i),
+        (i) async {
+          most = math.max(most, ++running);
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          running--;
+          return i;
+        },
+        concurrency: 2,
+        stillWanted: () => true,
+      );
+      expect(most, 2);
+    });
+
+    test('starts no more once the map has moved on', () async {
+      final started = <int>[];
+      var wanted = true;
+      final got = await renderAFewAtATime<int, int>(
+        List.generate(12, (i) => i),
+        (i) async {
+          started.add(i);
+          // The user pans again while the third frame is drawing.
+          if (i == 2) wanted = false;
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+          return i;
+        },
+        concurrency: 2,
+        stillWanted: () => wanted,
+      );
+      expect(started, [0, 1, 2]);
+      expect(got.whereType<int>(), [0, 1, 2]);
+      expect(got.length, 12);
+    });
+
+    test('a frame that failed stays null', () async {
+      final got = await renderAFewAtATime<int, String>(
+        [1, 2, 3],
+        (i) async => i == 2 ? null : '$i',
+        stillWanted: () => true,
+      );
+      expect(got, ['1', null, '3']);
+    });
   });
 }
