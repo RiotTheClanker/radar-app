@@ -65,6 +65,42 @@ class VolumeCache {
   }
 }
 
+/// Every radar file the app has downloaded and may want again, in one place.
+///
+/// Switching between the national mosaic (zoomed out) and a local radar
+/// (zoomed in) used to throw away what the other view had downloaded, so each
+/// zoom-out fetched up to six mosaics again and each zoom-in fetched the local
+/// loop again. Every file kept here is immutable once published (its name
+/// carries its scan time), so a held copy never goes stale: the next listing
+/// is what notices new scans, and only those get downloaded.
+///
+/// Each kind has its own cache so one kind cannot push another out: a run of
+/// mosaics must not evict the 5-15 MB Level 2 volumes a 2x2 is comparing.
+class RadarFiles {
+  RadarFiles({VolumeCache? volumes, VolumeCache? mosaics, VolumeCache? level3})
+      : volumes = volumes ?? VolumeCache(),
+        // A mosaic loop is at most six files, and each is a couple of MB.
+        mosaics = mosaics ?? VolumeCache(maxEntries: 8),
+        // Level 3 files are small (tens of kB), and four panes of a 12-frame
+        // loop plus the storm-track overlays come to about 50.
+        level3 = level3 ?? VolumeCache(maxEntries: 64);
+
+  /// Level 2 volumes, keyed by object key.
+  final VolumeCache volumes;
+
+  /// MRMS national mosaics, keyed by object key.
+  final VolumeCache mosaics;
+
+  /// Level 3 products, keyed by object key.
+  final VolumeCache level3;
+
+  void clear() {
+    volumes.clear();
+    mosaics.clear();
+    level3.clear();
+  }
+}
+
 /// Collapses duplicate in-flight requests without keeping the results.
 ///
 /// For answers that go stale — a listing of recent scans is worth sharing

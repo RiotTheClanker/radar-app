@@ -669,6 +669,19 @@ class PaneController extends ChangeNotifier {
     return completer.future;
   }
 
+  /// A Level 3 file through the shared cache, so coming back to a radar
+  /// from the mosaic, or to a product from another, re-uses what is held.
+  ///
+  /// NOAA's keys carry the site and the scan time, so one key is always the
+  /// same file. An addon's own source makes no such promise (a feed can serve
+  /// `latest.gz` under one name forever), so those still fetch every time.
+  Future<Uint8List> _level3Bytes(NexradSite site, String key) {
+    if (site is AddonSite && site.level3 != null) {
+      return fetchSiteLevel3(site, key);
+    }
+    return shared.level3(key, () => fetchSiteLevel3(site, key));
+  }
+
   Future<List<DisplayFrame>> _loadLevel3Frames() async {
     final productCode = _product.code(_tilt);
     // Through the site's own source: NOAA's bucket for a built-in radar,
@@ -685,7 +698,7 @@ class PaneController extends ChangeNotifier {
     }
     // Level 3 files are small, so most of a loop can come at once.
     final loaded = await loadInOrder(keys, (key) async {
-      final bytes = await fetchSiteLevel3(site, key);
+      final bytes = await _level3Bytes(site, key);
       final frame = await renderLevel3Frame(data: bytes, imageSize: 1024);
       return DisplayFrame(frame, MemoryImage(frame.png), bytes);
     }, concurrency: 6);
@@ -728,7 +741,7 @@ class PaneController extends ChangeNotifier {
     );
     if (keys.isEmpty) throw Exception('no recent MRMS mosaics');
     final loaded = await loadInOrder(keys, (key) async {
-      final bytes = await fetchMosaic(key);
+      final bytes = await shared.mosaic(key, () => fetchMosaic(key));
       final frame = await renderMrmsView(
         data: bytes,
         north: 55,
@@ -826,7 +839,7 @@ class PaneController extends ChangeNotifier {
         before: shared.historyTime,
       );
       if (keys.isNotEmpty) {
-        final bytes = await fetchSiteLevel3(site, keys.last);
+        final bytes = await _level3Bytes(site, keys.last);
         final cells = await engine.stormTracks(data: bytes);
         tracks = meanTrackedMotion([
           for (final c in cells)
@@ -907,7 +920,7 @@ class PaneController extends ChangeNotifier {
         }
         return;
       }
-      final bytes = await fetchSiteLevel3(site, keys.last);
+      final bytes = await _level3Bytes(site, keys.last);
       final tracks = await engine.stormTracks(data: bytes);
 
       // Mesocyclones ride along: same overlay, same product family, and the
@@ -924,7 +937,7 @@ class PaneController extends ChangeNotifier {
         );
         if (mdKeys.isNotEmpty) {
           circs = await mesocyclones(
-            data: await fetchSiteLevel3(site, mdKeys.last),
+            data: await _level3Bytes(site, mdKeys.last),
           );
         }
       } catch (_) {

@@ -495,16 +495,27 @@ class WorkspaceState extends ChangeNotifier {
   /// copies of the same thing: the L2 products a 2x2 compares all read the
   /// same Archive II volume, so four linked panes on one site downloaded each
   /// 5-15 MB file four times over.
-  final _volumes = VolumeCache();
+  ///
+  /// The mosaic and Level 3 files sit beside them, so switching between the
+  /// mosaic and a local radar re-uses what was already downloaded.
+  final files = RadarFiles();
 
   /// Recent-scan listings, shared while in flight but not retained — they go
   /// stale as new volumes land.
   final _listings = Coalescer<List<String>>();
 
   Future<Uint8List> volume(String key, Future<Uint8List> Function() fetch) =>
-      _volumes.get(key, fetch);
+      files.volumes.get(key, fetch);
 
-  Uint8List? cachedVolume(String key) => _volumes[key];
+  Uint8List? cachedVolume(String key) => files.volumes[key];
+
+  /// An MRMS mosaic, downloaded once however often the view zooms out to it.
+  Future<Uint8List> mosaic(String key, Future<Uint8List> Function() fetch) =>
+      files.mosaics.get(key, fetch);
+
+  /// A Level 3 file, downloaded once however often the view comes back to it.
+  Future<Uint8List> level3(String key, Future<Uint8List> Function() fetch) =>
+      files.level3.get(key, fetch);
 
   Future<List<String>> listing(
     String key,
