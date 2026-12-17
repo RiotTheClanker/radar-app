@@ -630,6 +630,8 @@ class WorkspaceState extends ChangeNotifier {
     // old versions survives it.
     overlayShapes.clear();
     overlayErrors.clear();
+    _timedShapes.clear();
+    _timedFailedAt.clear();
     _applyAddons();
   }
 
@@ -668,6 +670,7 @@ class WorkspaceState extends ChangeNotifier {
     final keys = {for (final o in overlays) o.key};
     overlayShapes.removeWhere((k, _) => !keys.contains(k));
     overlayErrors.removeWhere((k, _) => !keys.contains(k));
+    _timedShapes.removeWhere((k, _) => !keys.contains(k));
     for (final k in _overlayTimers.keys.toList()) {
       if (!keys.contains(k)) _overlayTimers.remove(k)?.cancel();
     }
@@ -734,40 +737,56 @@ class WorkspaceState extends ChangeNotifier {
     if (o.url != null && o.refreshMinutes > 0 && !_paused) {
       _overlayTimers[o.key] ??= Timer.periodic(
         Duration(minutes: math.max(1, o.refreshMinutes)),
-        (_) => unawaited(_loadOverlay(o)),
+        (_) {
+          // A timed layer in replay is showing the past, which does not
+          // change; its live picture is fetched again on the way back.
+          if (o.timed && historyTime != null) return;
+          unawaited(_loadOverlay(o));
+        },
       );
     }
   }
 
-  /// Fetch and parse one GeoJSON overlay. [client] is for tests.
-  Future<void> _loadOverlay(AddonOverlay o, {http.Client? client}) async {
+  /// Seam for tests: what overlay GeoJSON is fetched with. Null is a fresh
+  /// client per request.
+  @visibleForTesting
+  http.Client? overlayClient;
+
+  /// The text of a GeoJSON overlay: inline, from its file, or fetched from
+  /// [url] — the overlay's own, with any time tokens already filled in.
+  Future<GeoShapes> _fetchShapes(AddonOverlay o, String? url) async {
+    final String text;
+    if (o.inline != null) {
+      text = o.inline!;
+    } else if (o.file != null) {
+      text = await File(o.file!).readAsString();
+    } else {
+      final c = overlayClient ?? http.Client();
+      try {
+        final resp = await c
+            .get(Uri.parse(url!), headers: userAgentHeader)
+            .timeout(const Duration(seconds: 20));
+        if (resp.statusCode != 200) {
+          throw Exception('HTTP ${resp.statusCode}');
+        }
+        text = resp.body;
+      } finally {
+        if (overlayClient == null) c.close();
+      }
+    }
+    // Off the UI thread: a live feed can be megabytes, and it is parsed
+    // again on every refresh while someone is watching the map.
+    return compute(
+      _parseOverlay,
+      (text, o.labelKey, o.simplifyMeters / 111320.0),
+    );
+  }
+
+  /// Fetch and parse one GeoJSON overlay as it is now.
+  Future<void> _loadOverlay(AddonOverlay o) async {
     if (!_overlayLoading.add(o.key)) return;
     try {
-      final String text;
-      if (o.inline != null) {
-        text = o.inline!;
-      } else if (o.file != null) {
-        text = await File(o.file!).readAsString();
-      } else {
-        final c = client ?? http.Client();
-        try {
-          final resp = await c
-              .get(Uri.parse(o.url!), headers: userAgentHeader)
-              .timeout(const Duration(seconds: 20));
-          if (resp.statusCode != 200) {
-            throw Exception('HTTP ${resp.statusCode}');
-          }
-          text = resp.body;
-        } finally {
-          if (client == null) c.close();
-        }
-      }
-      // Off the UI thread: a live feed can be megabytes, and it is parsed
-      // again on every refresh while someone is watching the map.
-      final shapes = await compute(
-        _parseOverlay,
-        (text, o.labelKey, o.simplifyMeters / 111320.0),
-      );
+      final shapes = await _fetchShapes(o, o.urlAt(DateTime.now()));
       if (_disposed) return;
       overlayShapes[o.key] = shapes;
       overlayErrors.remove(o.key);
@@ -780,6 +799,109 @@ class WorkspaceState extends ChangeNotifier {
       _ping();
     } finally {
       _overlayLoading.remove(o.key);
+    }
+  }
+
+  // ----------------------------------------------- overlays in replay ----
+
+  /// GeoJSON a timed overlay returned for moments in replay, by overlay key
+  /// and then by the URL asked for, least recently shown first.
+  ///
+  /// A replay loop steps through the same few scans again and again, so each
+  /// is fetched once and then drawn from here; [_timedKeep] per layer is a
+  /// long loop's worth without holding a storm's whole afternoon of a heavy
+  /// feed in memory.
+  final Map<String, Map<String, ({DateTime at, GeoShapes shapes})>>
+      _timedShapes = {};
+  final Set<String> _timedLoading = {};
+  final Map<String, DateTime> _timedFailedAt = {};
+  static const _timedKeep = 12;
+
+  /// The most requests one timed layer has out at once. A pane asks again
+  /// on its next redraw, so one left out is only late.
+  static const _timedConcurrent = 3;
+
+  /// What a GeoJSON overlay draws in a pane whose scan on screen is
+  /// [frameTime].
+  ///
+  /// Live, and for any layer without a time token, that is the one shared
+  /// fetch in [overlayShapes]. A timed layer in replay asks its server for
+  /// the scan's own minute instead, so lightning or reports line up with the
+  /// radar beside them. Until that arrives the nearest moment already held
+  /// is drawn, so a loop does not blink; with nothing held, nothing — the
+  /// live picture over a 2013 storm would be wrong, not merely late.
+  ///
+  /// Called while panes build: it may start a fetch, but never notifies
+  /// before returning.
+  GeoShapes? overlayShapesAt(AddonOverlay o, {DateTime? frameTime}) {
+    final replay = historyTime;
+    if (!o.timed || replay == null || o.url == null) {
+      return overlayShapes[o.key];
+    }
+    final at = o.tokenTime(DateTime.now(), replay: frameTime ?? replay);
+    final url = o.urlAt(DateTime.now(), replay: at)!;
+    final held = _timedShapes[o.key];
+    final hit = held?.remove(url);
+    if (hit != null) {
+      held![url] = hit; // most recently shown goes last
+      return hit.shapes;
+    }
+    _requestTimed(o, url, at);
+    if (held == null || held.isEmpty) return null;
+    var best = held.values.first;
+    for (final e in held.values) {
+      if (e.at.difference(at).abs() < best.at.difference(at).abs()) best = e;
+    }
+    return best.shapes;
+  }
+
+  void _requestTimed(AddonOverlay o, String url, DateTime at) {
+    if (_disposed) return;
+    final k = '${o.key} $url';
+    if (_timedLoading.contains(k)) return;
+    final failed = _timedFailedAt[k];
+    // Panes ask on every redraw; a server that said no is not asked again
+    // three times a second.
+    if (failed != null &&
+        DateTime.now().difference(failed) < const Duration(minutes: 1)) {
+      return;
+    }
+    final prefix = '${o.key} ';
+    if (_timedLoading.where((x) => x.startsWith(prefix)).length >=
+        _timedConcurrent) {
+      return;
+    }
+    _timedLoading.add(k);
+    unawaited(_loadTimed(o, url, at, k));
+  }
+
+  Future<void> _loadTimed(
+    AddonOverlay o,
+    String url,
+    DateTime at,
+    String k,
+  ) async {
+    // Past the build that asked: nothing below may notify inside it.
+    await Future<void>.delayed(Duration.zero);
+    try {
+      final shapes = await _fetchShapes(o, url);
+      if (_disposed) return;
+      final held = _timedShapes.putIfAbsent(o.key, () => {});
+      held.remove(url);
+      held[url] = (at: at, shapes: shapes);
+      while (held.length > _timedKeep) {
+        held.remove(held.keys.first);
+      }
+      _timedFailedAt.remove(k);
+      overlayErrors.remove(o.key);
+      _ping();
+    } catch (e) {
+      if (_disposed) return;
+      _timedFailedAt[k] = DateTime.now();
+      overlayErrors[o.key] = e is FormatException ? e.message : '$e';
+      _ping();
+    } finally {
+      _timedLoading.remove(k);
     }
   }
 
@@ -817,7 +939,17 @@ class WorkspaceState extends ChangeNotifier {
   DateTime? historyTime;
 
   void setHistoryTime(DateTime? t) {
+    final wasReplay = historyTime != null;
     historyTime = t;
+    if (wasReplay && t == null) {
+      // Back to live: timed layers ask for now again rather than showing
+      // whatever "now" was when replay started.
+      for (final o in overlays) {
+        if (o.kind == OverlayKind.geojson && o.timed && overlayOn(o)) {
+          unawaited(_loadOverlay(o));
+        }
+      }
+    }
     _ping();
   }
 

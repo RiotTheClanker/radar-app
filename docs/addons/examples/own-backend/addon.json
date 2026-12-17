@@ -1,0 +1,21 @@
+{
+  "id": "example-own-backend",
+  "name": "Example own backend",
+  "version": "1.0",
+  "author": "radar-app docs",
+  "description": "Team positions from a small local server that turns a CSV log into GeoJSON for the time on screen. Run server.py first.",
+  "overlays": [
+    {
+      "id": "team",
+      "name": "Team positions (local server)",
+      "type": "geojson",
+      "url": "http://127.0.0.1:8765/positions.geojson?at={time}",
+      "refreshMinutes": 1,
+      "icon": "arrow",
+      "rotate": "heading",
+      "label": "unit",
+      "stroke": "#4FC3F7",
+      "above": true
+    }
+  ]
+}

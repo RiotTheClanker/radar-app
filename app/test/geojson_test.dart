@@ -115,4 +115,29 @@ void main() {
       expect(identical(simplifyShapes(raw, 0), raw), isTrue);
     });
   });
+
+  test('point icons, sizes and rotation', () {
+    final s = parseGeoJson('''
+{"type": "FeatureCollection", "features": [
+ {"type": "Feature", "properties": {"marker-symbol": "arrow",
+   "marker-size": "large", "marker-rotation": -90},
+  "geometry": {"type": "Point", "coordinates": [-97, 35]}},
+ {"type": "Feature", "properties": {"heading": "350", "marker-size": 500},
+  "geometry": {"type": "Point", "coordinates": [-97, 35]}},
+ {"type": "Feature", "properties": {"heading": "north"},
+  "geometry": {"type": "Point", "coordinates": [-97, 35]}}]}
+''');
+    final [a, b, c] = s.points;
+    expect(a.style.icon, 'arrow');
+    expect(a.style.size, 28);
+    expect(pointRotation(a), 270);
+    expect(pointRotation(a, key: 'heading', offset: 180), 90,
+        reason: 'marker-rotation wins; the offset still applies');
+    expect(b.style.icon, isNull);
+    expect(b.style.size, 64, reason: 'capped');
+    expect(pointRotation(b), isNull, reason: 'no key, no direction');
+    expect(pointRotation(b, key: 'heading'), 350);
+    expect(pointRotation(b, key: 'heading', offset: 180), 170);
+    expect(pointRotation(c, key: 'heading'), isNull);
+  });
 }
