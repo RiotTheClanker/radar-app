@@ -936,10 +936,13 @@ class RadarPaneState extends State<RadarPane> {
           // positioned by azimuth and range from the site, so panning and
           // zooming cannot change where they are — and refetching on every
           // gesture would be network for nothing.
+          // 150 ms: long enough that a drag in progress does not start a
+          // redraw at every pause of the mouse, short enough not to read as
+          // the radar lagging. Most short drags need no redraw at all.
           _viewDebounce = Timer(
-            const Duration(milliseconds: 250),
+            const Duration(milliseconds: 150),
             () {
-              unawaited(_c.renderViewport());
+              unawaited(_c.renderViewportIfMoved());
               if (widget.shared.showCape) unawaited(_c.renderCape());
               // Station plots are filtered to what this pane can see, and
               // nothing else here rebuilds on a gesture — renderViewport

@@ -87,3 +87,34 @@ Future<List<R?>> renderAFewAtATime<T, R>(
   ]);
   return out;
 }
+
+/// Pixel box to render, in geographic coordinates.
+typedef ViewBox = ({
+  double n,
+  double s,
+  double e,
+  double w,
+  int width,
+  int height,
+});
+
+/// Whether the part of the view with data in it (north/south/east/west)
+/// shows anything that a finished redraw of [drawn] does not: ground outside
+/// it, or more than a tenth more detail than it was drawn with, which
+/// [wanted] (the redraw the view would ask for now) says.
+bool viewNeedsRedraw({
+  required ViewBox drawn,
+  required ViewBox wanted,
+  required double north,
+  required double south,
+  required double east,
+  required double west,
+}) {
+  final covered = north <= drawn.n &&
+      south >= drawn.s &&
+      east <= drawn.e &&
+      west >= drawn.w;
+  final want = wanted.width / (wanted.e - wanted.w);
+  final have = drawn.width / (drawn.e - drawn.w);
+  return !covered || want > have * 1.1;
+}

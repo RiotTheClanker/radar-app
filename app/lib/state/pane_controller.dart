@@ -85,15 +85,6 @@ LatLngBounds? loopDataBounds(Iterable<DisplayFrame> frames) {
   return out;
 }
 
-/// Pixel box to render, in geographic coordinates.
-typedef ViewBox = ({
-  double n,
-  double s,
-  double e,
-  double w,
-  int width,
-  int height,
-});
 
 class PaneController extends ChangeNotifier {
   PaneController({
@@ -1374,11 +1365,55 @@ class PaneController extends ChangeNotifier {
     }
   }
 
+  /// What the whole loop was last drawn for: the box, and the frames and
+  /// settings it was drawn from. Null while a redraw is running or after one
+  /// was cut short, so only a finished redraw is ever reused.
+  ({ViewBox box, List<DisplayFrame> frames, Object settings})? _drawnFor;
+
+  Object get _drawSettings =>
+      (_product, _tilt, _product.isLevel2 ? _l2Moment : null);
+
+  /// After a pan or zoom: redraw only if the view has left the area already
+  /// drawn (each redraw covers a quarter of the view again on every side),
+  /// or zoomed in past its detail. A short drag then needs no redraw at all,
+  /// rather than a fresh one every time the map stops.
+  Future<void> renderViewportIfMoved() {
+    if (!needsRedraw) return Future.value();
+    return renderViewport();
+  }
+
+  /// Whether the view now shows anything the last finished redraw does not:
+  /// ground outside it, or more detail than it was drawn with.
+  @visibleForTesting
+  bool get needsRedraw {
+    final vp = viewport?.call();
+    final drawn = _drawnFor;
+    if (drawn == null || vp == null || _frames.isEmpty) return true;
+    if (!identical(drawn.frames, _frames) ||
+        drawn.settings != _drawSettings) {
+      return true;
+    }
+    final want = _viewBox();
+    if (want == null) return true;
+    final d = loopDataBounds(_frames)!;
+    return viewNeedsRedraw(
+      drawn: drawn.box,
+      wanted: want,
+      north: math.min(vp.north, d.north),
+      south: math.max(vp.south, d.south),
+      east: math.min(vp.east, d.east),
+      west: math.max(vp.west, d.west),
+    );
+  }
+
   Future<void> renderViewport() async {
     if (_frames.isEmpty || _disposed) return;
     final box = _viewBox();
     if (box == null) return;
+    _drawnFor = null;
     final generation = ++_viewGeneration;
+    final drawFrames = _frames;
+    final drawSettings = _drawSettings;
     final bounds = LatLngBounds(LatLng(box.n, box.w), LatLng(box.s, box.e));
 
     Future<MemoryImage?> renderOne(DisplayFrame f) async {
@@ -1446,11 +1481,17 @@ class PaneController extends ChangeNotifier {
       perfNote('redraw ${box.width}x${box.height}: frame on screen '
           '${clock.elapsedMilliseconds} ms');
     }
+    void finished(bool whole) {
+      if (whole && identical(drawFrames, _frames)) {
+        _drawnFor = (box: box, frames: drawFrames, settings: drawSettings);
+      }
+    }
 
     final rest = [
       for (var i = 0; i < _frames.length; i++)
         if (i != shown) i,
     ];
+    if (rest.isEmpty) finished(first != null);
     if (rest.isNotEmpty) {
       // Two at a time: each render already spreads across every core, and
       // a pan that comes in meanwhile stops the rest from starting.
@@ -1476,6 +1517,7 @@ class PaneController extends ChangeNotifier {
         _frames[rest[k]].bounds = bounds;
       }
       _notify();
+      finished(first != null && images.every((i) => i != null));
       if (clock != null) {
         perfNote('redraw: whole loop (${_frames.length} frames) '
             '${clock.elapsedMilliseconds} ms');
