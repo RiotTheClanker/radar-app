@@ -61,6 +61,10 @@ class AddonOverlay {
     this.bounds,
     this.wms,
     this.simplifyMeters = 0,
+    this.icon,
+    this.icons = const {},
+    this.rotateKey,
+    this.rotateOffset = 0,
   });
 
   /// `addonId/overlayId`, unique across every loaded addon.
@@ -113,16 +117,95 @@ class AddonOverlay {
   /// `simplifyShapes`). 0 keeps every vertex.
   final double simplifyMeters;
 
-  /// The URL a tile or WMS layer is fetched with right now.
+  /// The icon GeoJSON points get when they do not name one with
+  /// `marker-symbol`: a name from [pointIcons] or from [icons]. Null draws
+  /// the plain dot.
+  final String? icon;
+
+  /// Images an addon brings for its points, by the name a feature's
+  /// `marker-symbol` (or [icon]) uses. Each is a full file path inside the
+  /// addon's folder, or an http(s) URL.
+  final Map<String, String> icons;
+
+  /// The feature property holding the direction a point's icon points:
+  /// degrees clockwise from north — a vehicle's heading, a storm's motion.
+  final String? rotateKey;
+
+  /// Added to every rotation: 180 for a feed that gives the direction
+  /// something comes *from*, or whatever turns an image drawn pointing some
+  /// other way to point north at 0.
+  final double rotateOffset;
+
+  /// Whether the layer asks for a moment: its URL, or a WMS layer's
+  /// parameters, carry one of [overlayTimeTokens]. A timed layer follows
+  /// replay; any other shows what its server has now, as before.
+  bool get timed =>
+      (url != null && hasTimeToken(url!)) ||
+      (wms?.params.values.any(hasTimeToken) ?? false);
+
+  /// The moment a timed layer asks for.
+  ///
+  /// In replay, [replay] — the scan on screen — to the minute, so one scan
+  /// is one URL however often the pane redraws. Live, [now] rounded down to
+  /// the layer's refresh interval (ten minutes for a layer with none), so
+  /// the URL changes when a refresh is due and not on every repaint.
+  DateTime tokenTime(DateTime now, {DateTime? replay}) {
+    final int ms;
+    if (replay != null) {
+      ms = replay.millisecondsSinceEpoch ~/ 60000 * 60000;
+    } else {
+      final period =
+          (refreshMinutes > 0 ? refreshMinutes.clamp(1, 1440) : 10) * 60000;
+      ms = now.millisecondsSinceEpoch ~/ period * period;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+  }
+
+  /// [url] with its time tokens filled in (see [tokenTime]). The URL as
+  /// written for a layer that has none.
+  String? urlAt(DateTime now, {DateTime? replay}) {
+    final u = url;
+    if (u == null || !hasTimeToken(u)) return u;
+    return fillTimeTokens(u, tokenTime(now, replay: replay));
+  }
+
+  /// The URL a tile layer is fetched with right now.
   ///
   /// A layer with a refresh interval gets a stamp that changes once per
   /// interval. Tiles are cached by URL, so without it a radar mosaic drawn
-  /// at noon would still be noon's at six.
-  String? tileUrlAt(DateTime now) {
+  /// at noon would still be noon's at six. A timed layer needs no stamp:
+  /// its URL already changes with the time it asks for.
+  String? tileUrlAt(DateTime now, {DateTime? replay}) {
     final u = url;
+    if (u == null) return null;
+    if (hasTimeToken(u)) return urlAt(now, replay: replay);
     final stamp = refreshStamp(now);
-    if (u == null || stamp == null) return u;
+    if (stamp == null) return u;
     return '$u${u.contains('?') ? '&' : '?'}_=$stamp';
+  }
+
+  /// A WMS layer's extra query parameters right now: time tokens filled in
+  /// for a timed layer, the refresh stamp (see [tileUrlAt]) for any other.
+  Map<String, String> wmsParamsAt(DateTime now, {DateTime? replay}) {
+    final params = wms?.params ?? const <String, String>{};
+    if (timed) {
+      final t = tokenTime(now, replay: replay);
+      return {
+        for (final e in params.entries) e.key: fillTimeTokens(e.value, t),
+      };
+    }
+    final stamp = refreshStamp(now);
+    return {...params, if (stamp != null) '_': '$stamp'};
+  }
+
+  /// The icon [p] is drawn with: its own `marker-symbol` when this layer
+  /// knows that name, else the layer's [icon]. Null is the plain dot.
+  String? iconFor(GeoPoint p) {
+    final own = p.style.icon;
+    if (own != null && (icons.containsKey(own) || pointIcons.contains(own))) {
+      return own;
+    }
+    return icon;
   }
 
   /// A number that changes once per [refreshMinutes], or null for a layer
@@ -191,8 +274,50 @@ class PlaceGroup {
 /// The icon names a place group may use. The UI maps each to a glyph.
 const placeIcons = {
   'pin', 'home', 'shelter', 'school', 'hospital', 'fire', 'police', //
-  'spotter', 'camera', 'flag', 'star', 'tower', 'airport', 'water',
+  'spotter', 'camera', 'flag', 'star', 'tower', 'airport', 'water', 'arrow',
 };
+
+/// The built-in icons a GeoJSON point may use: the same set as places.
+/// `arrow` points north at a rotation of 0, for anything with a heading.
+const pointIcons = placeIcons;
+
+/// Image files an addon may bring for its point icons.
+const _iconImageTypes = {'.png', '.jpg', '.jpeg', '.webp', '.gif'};
+
+// -------------------------------------------------------- time tokens ----
+
+/// What an overlay's `url`, or a WMS layer's `params`, can carry to ask a
+/// server for a moment rather than for now: the scan on screen in replay,
+/// the current time live. All UTC.
+///
+/// `{time}` is ISO 8601 (`2026-07-28T05:37:00Z`), `{unix}` Unix seconds,
+/// and the rest are its parts for servers that want a path like
+/// `/2026/07/28/0537.json`. Months are `{MM}`, minutes `{mm}` — the same
+/// split as the `{yyyy}{MM}{dd}` radar source templates.
+const overlayTimeTokens = {
+  '{time}', '{unix}', '{yyyy}', '{MM}', '{dd}', '{HH}', '{mm}', //
+};
+
+bool hasTimeToken(String s) =>
+    s.contains('{') && overlayTimeTokens.any(s.contains);
+
+/// [template] with every time token replaced by [t] (taken as UTC).
+String fillTimeTokens(String template, DateTime t) {
+  if (!template.contains('{')) return template;
+  final u = t.toUtc();
+  String two(int n) => n.toString().padLeft(2, '0');
+  final yyyy = u.year.toString().padLeft(4, '0');
+  final iso = '$yyyy-${two(u.month)}-${two(u.day)}T'
+      '${two(u.hour)}:${two(u.minute)}:${two(u.second)}Z';
+  return template
+      .replaceAll('{time}', iso)
+      .replaceAll('{unix}', '${u.millisecondsSinceEpoch ~/ 1000}')
+      .replaceAll('{yyyy}', yyyy)
+      .replaceAll('{MM}', two(u.month))
+      .replaceAll('{dd}', two(u.day))
+      .replaceAll('{HH}', two(u.hour))
+      .replaceAll('{mm}', two(u.minute));
+}
 
 /// A chrome colour scheme. Raw colours by key; the UI merges them over its
 /// own palette (`WxPalette.keys` lists what can be set).
@@ -632,6 +757,18 @@ AddonOverlay? _overlay(Object? v, int i, _Ctx ctx) {
   if (v['fill'] != null && fill == null) {
     ctx.warnings.add('$what: "fill" is not a #RRGGBB colour');
   }
+  final icons = _iconImages(v['icons'], what, ctx);
+  var icon = _str(v['icon']);
+  if (icon != null && !icons.containsKey(icon) && !pointIcons.contains(icon)) {
+    ctx.warnings.add('$what: unknown icon "$icon" (one of '
+        '${[...pointIcons, ...icons.keys].join(', ')})');
+    icon = null;
+  }
+  final rotateKey = v['rotate'] == null ? null : _str(v['rotate']);
+  if (v['rotate'] != null && rotateKey == null) {
+    ctx.warnings.add('$what: "rotate" should name the property holding the '
+        'direction, e.g. "heading"');
+  }
   return AddonOverlay(
     key: '${ctx.addonId}/$id',
     addonId: ctx.addonId,
@@ -654,7 +791,45 @@ AddonOverlay? _overlay(Object? v, int i, _Ctx ctx) {
     bounds: _bounds(v['bounds'], what, ctx),
     wms: wms,
     simplifyMeters: (_dbl(v['simplify']) ?? 0).clamp(0, 50000),
+    icon: icon,
+    icons: icons,
+    rotateKey: rotateKey,
+    rotateOffset: _dbl(v['rotateOffset']) ?? 0,
   );
+}
+
+/// An overlay's `icons`: image names to a file in the addon's folder (held
+/// inside it, as every `file` is) or an http(s) URL.
+Map<String, String> _iconImages(Object? v, String what, _Ctx ctx) {
+  if (v == null) return const {};
+  if (v is! Map) {
+    ctx.warnings.add('$what: "icons" should map names to image files');
+    return const {};
+  }
+  final out = <String, String>{};
+  v.forEach((k, val) {
+    final src = _str(val);
+    if (k is! String || !_idRe.hasMatch(k) || src == null) {
+      ctx.warnings.add('$what: icon "$k" needs a name of letters and digits '
+          'and a file or URL');
+      return;
+    }
+    final path = Uri.tryParse(src)?.path ?? src;
+    final dot = path.lastIndexOf('.');
+    final ext = dot < 0 ? '' : path.substring(dot).toLowerCase();
+    if (!_iconImageTypes.contains(ext)) {
+      ctx.warnings.add('$what: icon "$k" should be a '
+          '${_iconImageTypes.join(', ')} image');
+      return;
+    }
+    if (src.startsWith('https://') || src.startsWith('http://')) {
+      out[k] = src;
+    } else {
+      final f = ctx.file(src, '$what: icon "$k"');
+      if (f != null) out[k] = f;
+    }
+  });
+  return out;
 }
 
 WmsSpec? _wms(Map v, String what, _Ctx ctx) {

@@ -257,7 +257,8 @@ since the data and any token travel in the clear.
 | `bounds` | `[south, west, north, east]`: a tile or WMS layer is only fetched inside it |
 | `file` | GeoJSON beside the manifest (folder addons) |
 | `data` | GeoJSON written inline in the manifest |
-| `stroke`, `fill`, `width` | Default style. Features can override with [simplestyle](https://github.com/mapbox/simplestyle-spec) keys: `stroke`, `fill`, `stroke-width`, `stroke-opacity`, `fill-opacity`, `marker-color` |
+| `stroke`, `fill`, `width` | Default style. Features can override with [simplestyle](https://github.com/mapbox/simplestyle-spec) keys: `stroke`, `fill`, `stroke-width`, `stroke-opacity`, `fill-opacity`, `marker-color`, `marker-symbol`, `marker-size`, and `marker-rotation` for points (see [Point icons](#point-icons)) |
+| `icon`, `icons`, `rotate`, `rotateOffset` | GeoJSON only: how points are drawn. See [Point icons](#point-icons) |
 | `opacity` | 0–1 for the whole layer |
 | `label` | Property to name features by (default `name`, then `title`) |
 | `above` | `true` draws over the radar (boundaries, roads). Default is under it (imagery, shading) |
@@ -271,6 +272,87 @@ Overlays are switched on and off in **Layers → ADDONS**. A layer that is on
 but failed to load says why there.
 
 Tapping a GeoJSON point shows its properties.
+
+### Time in overlay URLs
+
+An overlay's `url`, and a WMS layer's `params`, can ask the server for a
+moment instead of for now:
+
+```json
+{ "id": "strikes", "name": "Club lightning", "type": "geojson",
+  "url": "https://example.org/strikes.geojson?at={time}",
+  "refreshMinutes": 1 }
+```
+
+| Token | Becomes |
+|---|---|
+| `{time}` | ISO 8601, UTC: `2026-05-06T21:45:00Z` |
+| `{unix}` | Unix seconds: `1778103900` |
+| `{yyyy}` `{MM}` `{dd}` `{HH}` `{mm}` | its parts, UTC — month is `{MM}`, minute `{mm}` |
+
+**In replay** the time is the scan on screen in that pane, to the minute. As
+you step or loop through a replay, the layer follows the radar, so the
+lightning, reports or positions are the ones from that scan, not from
+today. Each pane asks for its own scan, so two panes on different radars
+each get the right moment.
+
+**Live** it is now, rounded down to the layer's `refreshMinutes` (ten
+minutes for a layer without one), so the URL changes when a refresh is due
+and not on every redraw.
+
+A layer without a token is not changed by replay: it shows what its server
+has now, as before.
+
+What the app does to keep from hammering a server:
+
+- GeoJSON for each scan is fetched once and kept (the last 12 per layer), so
+  a looping replay asks once per frame, not once per loop. While the next
+  scan's answer is on its way the nearest one already held is drawn, so the
+  layer does not blink; it never stands the live picture in for the past.
+- At most three requests per layer are out at once.
+- An answer that fails is not asked for again for a minute.
+- A timed GeoJSON layer's refresh timer stops during replay, since the past
+  does not change, and the layer fetches now again when you go back to
+  live.
+- Tile and WMS layers are cached by URL like any other, so a replay loop
+  fetches each frame's tiles once. That is still a set of tiles per frame:
+  keep a timed tile layer's server fast, or use GeoJSON.
+
+The token is the scan's start, to the minute. What window that means is the
+server's call: "strikes in the five minutes up to `{time}`" is a common one.
+
+### Point icons
+
+GeoJSON points are dots in the feature's colour unless the overlay or the
+feature names an icon:
+
+```json
+{ "id": "team", "name": "Chase team", "type": "geojson",
+  "url": "https://example.org/team.geojson",
+  "icon": "arrow",
+  "rotate": "heading",
+  "icons": { "van": "icons/van.png", "truck": "https://example.org/truck.png" } }
+```
+
+| Field | |
+|---|---|
+| `icon` | The icon every point gets unless it names its own: a built-in name (the [places](#places) list, plus `arrow`) or a name from `icons` |
+| `icons` | The addon's own images, by name: a file in the addon's folder (same rules as every `file`), or an `http(s)` URL. PNG, JPEG, WebP or GIF; SVG is not read. Drawn as they are, not tinted |
+| `rotate` | The property holding the direction the icon points, in degrees clockwise from north: `heading`, `course`, a storm's motion. A number or a numeric string; a point without it is not turned |
+| `rotateOffset` | Degrees added to every rotation. `180` for a feed that gives the direction something comes **from**, the usual way for storm motion; or whatever turns an image drawn pointing east (`-90`) to point north at 0 |
+
+A feature can override with simplestyle keys:
+
+| Property | |
+|---|---|
+| `marker-symbol` | An icon name, built-in or from the overlay's `icons`. A name the overlay does not know falls back to the overlay's `icon` |
+| `marker-size` | `small`, `medium` (default) or `large`, or a size in pixels, 6–64 |
+| `marker-rotation` | Degrees clockwise from north, for this point. Wins over `rotate` |
+| `marker-color` | The colour of a built-in icon or the dot |
+
+The built-in `arrow` points north at 0, so with `"rotate": "heading"` a
+vehicle's arrow points the way it is driving. The map itself never rotates,
+so up on screen is always north.
 
 ## Places
 
@@ -298,7 +380,8 @@ order and go by name (`lat`/`latitude`, `lon`/`lng`/`longitude`,
 `notes`/`description`), which is usually what a spreadsheet export has.
 
 `icon` is one of: `pin`, `home`, `shelter`, `school`, `hospital`, `fire`,
-`police`, `spotter`, `camera`, `flag`, `star`, `tower`, `airport`, `water`.
+`police`, `spotter`, `camera`, `flag`, `star`, `tower`, `airport`, `water`,
+`arrow`.
 
 Tapping a place gives its distance and bearing from the pane's radar, and how
 high the beam is over it at the current tilt — the answer to "why can't the
@@ -353,6 +436,94 @@ theme still loads, with a warning.
 
 `.pal` files in the addon folder. They join the list in **Tools → COLOUR
 TABLES**, the same as ones dropped in the palettes folder.
+
+## Running your own backend
+
+An addon is the address of some data and how to draw it. It never runs
+anything, so it cannot log in to a service, read a feed in some other
+format, keep a history, or work out a window of time. When you need any of
+that, write a small server that does it and answers with GeoJSON, tiles or
+a radar listing the app already reads, and point an addon at the server.
+The addon is the access layer; the server is yours.
+
+```
+your feed, database or other app ──▶ your server ──GeoJSON──▶ addon ──▶ map
+```
+
+Good uses:
+
+- A feed in a format the app does not read (CSV, XML, a JSON API of its
+  own): convert it to GeoJSON.
+- Something that needs a key or a login: keep the key on the server, so it
+  is not sitting in an addon file that gets shared.
+- History: store what the feed said, and answer `{time}` from the store so
+  the layer works in replay even when the feed itself only knows now.
+- Positions from another app. Sharing locations is that app's job; if it
+  can export or log them, a server can turn the log into points with a
+  heading.
+- Your own radar parser: write the [open format](open-format.md) into a
+  folder or behind a web listing, and add the radar as a site.
+
+### A worked example
+
+[addons/examples/own-backend/](addons/examples/own-backend/) is a team
+position log served as GeoJSON, about a hundred lines of Python with no
+dependencies:
+
+- `positions.csv` is the log another app or a GPS logger writes:
+  `time,unit,lat,lon,heading,speed_mph`.
+- `server.py` answers `GET /positions.geojson?at=…` with each unit's latest
+  fix at or before `at` (and no older than 15 minutes), with `heading` and
+  speed as properties. A parked unit gets `"marker-symbol": "pin"` and no
+  heading.
+- `addon.json` points at it, asks for the time on screen and turns each
+  arrow by `heading`:
+
+```json
+{
+  "id": "team", "name": "Team positions (local server)", "type": "geojson",
+  "url": "http://127.0.0.1:8765/positions.geojson?at={time}",
+  "refreshMinutes": 1,
+  "icon": "arrow", "rotate": "heading", "label": "unit"
+}
+```
+
+To try it:
+
+1. `python3 server.py positions.csv` in that folder.
+2. Copy the folder into your addons folder and press ↻ in the Addons dialog.
+3. Replay **6 May 2026, 4:45 PM** Central (21:45 UTC) over central Oklahoma
+   and step through the frames. The two arrows move with the radar and turn
+   with their heading. Live, they show nothing, since the log is from May.
+
+Point it at your own log, or replace `load_log` with whatever your data
+comes from. On a phone, run the server where the phone can reach it (start
+it with `--host 0.0.0.0` and use the computer's address on your network in
+the addon's `url`), or on the phone itself.
+
+### What the server is responsible for
+
+- **Speed.** The app waits up to 20 seconds for an answer. In a replay loop
+  it asks once per frame, the first time round.
+- **Size.** Every point is drawn, up to a cap per view. Send what is on the
+  map at a useful scale, not the whole database, and use `simplify` for
+  heavy polygons.
+- **`https`** for anything that leaves your own network. The app accepts
+  `http`, which is fine for `127.0.0.1` or your home network, but the data
+  then travels unencrypted.
+- **Its own keys and logins.** An overlay sends no headers, and a key
+  written into a URL in an addon file is leaked the first time the file is
+  shared. Keep keys on the server.
+
+### What addons deliberately do not do
+
+- Run code, scripts or plug-ins. Nothing in an addon runs.
+- Keep accounts, log in, or send anything about you anywhere. The app asks
+  your server for data; it never posts to it.
+- Share your location. Use an app built for that, and bring its data in as
+  above.
+- Issue warnings. Anything warning-like in the app comes from the NWS. An
+  addon can draw your own polygons, but they are never shown as warnings.
 
 ## For developers
 

@@ -6,9 +6,10 @@
 /// sees a widget.
 ///
 /// Per-feature styling follows Mapbox's simplestyle-spec (`stroke`, `fill`,
-/// `stroke-width`, `fill-opacity`, `marker-color`), which is what geojson.io
-/// and most exporters already write. Anything the feature does not say comes
-/// from the overlay's own defaults.
+/// `stroke-width`, `fill-opacity`, `marker-color`, `marker-symbol`,
+/// `marker-size`), which is what geojson.io and most exporters already
+/// write, plus `marker-rotation` for a point whose icon has a direction.
+/// Anything the feature does not say comes from the overlay's own defaults.
 library;
 
 import 'dart:convert';
@@ -41,11 +42,28 @@ class GeoPoint {
 
 /// What a feature asked to look like. Nulls mean "use the overlay's".
 class GeoStyle {
-  const GeoStyle({this.stroke, this.fill, this.width, this.label});
+  const GeoStyle({
+    this.stroke,
+    this.fill,
+    this.width,
+    this.label,
+    this.icon,
+    this.rotation,
+    this.size,
+  });
   final Color? stroke;
   final Color? fill;
   final double? width;
   final String? label;
+
+  /// A point's `marker-symbol`: an icon name, looked up by the overlay.
+  final String? icon;
+
+  /// A point's `marker-rotation`, degrees clockwise from north.
+  final double? rotation;
+
+  /// A point icon's size in logical pixels, from `marker-size`.
+  final double? size;
 }
 
 class GeoShapes {
@@ -166,12 +184,41 @@ GeoStyle _style(Map<String, Object?> p, String? labelKey) {
     fill = fill.withValues(alpha: fillOpacity.clamp(0.0, 1.0));
   }
   final label = labelKey != null ? p[labelKey] : (p['name'] ?? p['title']);
+  final symbol = p['marker-symbol'];
   return GeoStyle(
     stroke: stroke,
     fill: fill,
     width: _num(p['stroke-width']),
     label: label?.toString(),
+    icon: symbol is String && symbol.trim().isNotEmpty ? symbol.trim() : null,
+    rotation: _finite(_num(p['marker-rotation'])),
+    size: _markerSize(p['marker-size']),
   );
+}
+
+/// simplestyle's `small`/`medium`/`large`, or a number of pixels.
+double? _markerSize(Object? v) => switch (v) {
+      'small' => 14.0,
+      'medium' => 20.0,
+      'large' => 28.0,
+      _ => _finite(_num(v))?.clamp(6.0, 64.0),
+    };
+
+double? _finite(double? v) => v != null && v.isFinite ? v : null;
+
+/// The direction [p]'s icon points, in degrees clockwise from north, 0–360;
+/// null for a point with no direction.
+///
+/// The feature's own `marker-rotation` if it has one, else the property
+/// [key] names — `heading`, `course`, a storm's motion — which may be a
+/// number or a numeric string. [offset] is added either way: 180 turns a
+/// direction something comes *from* into the one it is going.
+double? pointRotation(GeoPoint p, {String? key, double offset = 0}) {
+  final v = p.style.rotation ??
+      (key == null ? null : _finite(_num(p.properties[key])));
+  if (v == null) return null;
+  final d = (v + offset) % 360;
+  return d < 0 ? d + 360 : d;
 }
 
 double? _num(Object? v) =>

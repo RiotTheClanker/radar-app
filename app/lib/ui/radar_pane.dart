@@ -14,6 +14,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -1404,6 +1405,13 @@ class RadarPaneState extends State<RadarPane> {
   /// radar, in the order the addons list them.
   List<Widget> _addonLayers(WorkspaceState shared, {required bool above}) {
     final out = <Widget>[];
+    final now = DateTime.now();
+    // What a timed overlay asks its server for in replay: this pane's scan
+    // on screen, so it lines up with the radar under it even when another
+    // pane is on a different site or frame. Null live.
+    final replay = shared.historyTime == null
+        ? null
+        : (_c.frameTime ?? shared.historyTime);
     for (final o in shared.overlays) {
       if (o.aboveRadar != above || !shared.overlayOn(o) || !_inZoom(o)) {
         continue;
@@ -1417,7 +1425,7 @@ class RadarPaneState extends State<RadarPane> {
           out.add(Opacity(
             opacity: o.opacity,
             child: TileLayer(
-              urlTemplate: o.tileUrlAt(DateTime.now()),
+              urlTemplate: o.tileUrlAt(now, replay: replay),
               userAgentPackageName: appId,
               tileBounds: tileBounds,
               // Transparent where the server has nothing, rather than the
@@ -1427,22 +1435,19 @@ class RadarPaneState extends State<RadarPane> {
           ));
         case OverlayKind.wms:
           final w = o.wms!;
-          final stamp = o.refreshStamp(DateTime.now());
           out.add(Opacity(
             opacity: o.opacity,
             child: TileLayer(
               wmsOptions: WMSTileLayerOptions(
-                baseUrl: _wmsBase(o.url!),
+                baseUrl: _wmsBase(o.urlAt(now, replay: replay)!),
                 layers: w.layers,
                 styles: w.styles,
                 format: w.format,
                 version: w.version,
                 transparent: w.transparent,
-                otherParameters: {
-                  ...w.params,
-                  // Tiles are cached by URL; see AddonOverlay.tileUrlAt.
-                  if (stamp != null) '_': '$stamp',
-                },
+                // Time tokens filled in, or a refresh stamp: tiles are
+                // cached by URL; see AddonOverlay.tileUrlAt.
+                otherParameters: o.wmsParamsAt(now, replay: replay),
               ),
               userAgentPackageName: appId,
               tileBounds: tileBounds,
@@ -1450,7 +1455,7 @@ class RadarPaneState extends State<RadarPane> {
             ),
           ));
         case OverlayKind.geojson:
-          final shapes = shared.overlayShapes[o.key];
+          final shapes = shared.overlayShapesAt(o, frameTime: replay);
           if (shapes == null) continue;
           out.addAll(_geoLayers(o, shapes));
       }
@@ -1509,29 +1514,68 @@ class RadarPaneState extends State<RadarPane> {
     for (final p in points) {
       if (vis != null && !vis.contains(p.pos)) continue;
       final color = p.style.stroke ?? o.stroke;
+      final icon = o.iconFor(p);
+      final size = p.style.size ?? 20.0;
+      final box = math.max(Wx.minTouch, size + 4);
       out.add(Marker(
         point: p.pos,
-        width: Wx.minTouch,
-        height: Wx.minTouch,
+        width: box,
+        height: box,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => showFeatureDetail(context, o, p),
           child: Center(
-            child: Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: color,
-                border: Border.all(color: Colors.black54),
-              ),
-            ),
+            child: icon == null
+                ? Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: color,
+                      border: Border.all(color: Colors.black54),
+                    ),
+                  )
+                : _pointIcon(o, p, icon, color, size),
           ),
         ),
       ));
       if (out.length >= _maxOverlayPoints) break;
     }
     return out;
+  }
+
+  /// An overlay point drawn as an icon: one of the built-in glyphs in the
+  /// point's colour, or an image the addon brought, as drawn. Turned to the
+  /// point's heading when it has one. The map never rotates (two-finger
+  /// rotation is off), so screen up is north and the angle is the heading.
+  Widget _pointIcon(
+    AddonOverlay o,
+    GeoPoint p,
+    String icon,
+    Color color,
+    double size,
+  ) {
+    final src = o.icons[icon];
+    final Widget glyph;
+    if (src == null) {
+      glyph = Icon(
+        placeIconData(icon),
+        size: size,
+        color: color,
+        shadows: const [Shadow(color: Colors.black87, blurRadius: 3)],
+      );
+    } else {
+      Widget broken(BuildContext context, Object error, StackTrace? st) =>
+          Icon(Icons.place, size: size, color: color);
+      glyph = src.startsWith('http://') || src.startsWith('https://')
+          ? Image.network(src,
+              width: size, height: size, errorBuilder: broken)
+          : Image.file(File(src),
+              width: size, height: size, errorBuilder: broken);
+    }
+    final deg = pointRotation(p, key: o.rotateKey, offset: o.rotateOffset);
+    if (deg == null) return glyph;
+    return Transform.rotate(angle: deg * math.pi / 180, child: glyph);
   }
 
   /// Ground locations from every switched-on place group.

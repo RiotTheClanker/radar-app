@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:radar_app/data/addons.dart';
+import 'package:radar_app/data/geojson.dart';
 import 'package:radar_app/data/nexrad_sites.g.dart';
 import 'package:radar_app/data/radar_source.dart';
 import 'package:radar_app/ui/wx_theme.dart';
@@ -507,6 +508,7 @@ void main() {
         'example-radar',
         'test-addon',
         'example-open-radar',
+        'example-own-backend',
       ]),
     );
     for (final a in r.addons) {
@@ -704,6 +706,135 @@ void main() {
     final tdwr = addons.firstWhere((a) => a.id == 'tdwr');
     expect(tdwr.sites, hasLength(45));
     expect(tdwr.sites.every((s) => s.isTdwr && s.level3 != null), isTrue);
+  });
+
+  group('time tokens', () {
+    Addon ov(String body) => parseAddon(
+      '{"id": "t", "name": "T", "overlays": [{"id": "o", $body}]}',
+      path: 't',
+    );
+    final now = DateTime.utc(2026, 9, 28, 12, 3, 30);
+    final scan = DateTime.utc(2013, 5, 20, 19, 56, 41);
+
+    test('fill every form, in UTC', () {
+      final t = DateTime.utc(2026, 7, 28, 5, 37, 15);
+      expect(
+        fillTimeTokens('{time}|{unix}|{yyyy}{MM}{dd}/{HH}{mm}', t),
+        '2026-07-28T05:37:15Z|${t.millisecondsSinceEpoch ~/ 1000}'
+        '|20260728/0537',
+      );
+      expect(
+        fillTimeTokens('{time}', DateTime.utc(2026, 7, 28, 5, 37).toLocal()),
+        '2026-07-28T05:37:00Z',
+        reason: 'a local time is converted, not relabelled',
+      );
+      expect(fillTimeTokens('{z}/{x}/{y}', t), '{z}/{x}/{y}');
+    });
+
+    test('replay asks for the scan minute; live rounds to the refresh', () {
+      final o = ov('"type": "geojson", "url": "https://e.org/l?t={time}", '
+              '"refreshMinutes": 2')
+          .overlays
+          .single;
+      expect(o.timed, isTrue);
+      expect(o.urlAt(now), 'https://e.org/l?t=2026-09-28T12:02:00Z');
+      expect(o.urlAt(now, replay: scan), 'https://e.org/l?t=2013-05-20T19:56:00Z');
+      final once = ov('"type": "geojson", "url": "https://e.org/l?t={unix}"')
+          .overlays
+          .single;
+      expect(once.tokenTime(now), DateTime.utc(2026, 9, 28, 12, 0),
+          reason: 'no refresh interval: ten minutes');
+    });
+
+    test('a layer without a token is untouched by replay', () {
+      final o = ov('"type": "geojson", "url": "https://e.org/l.json"')
+          .overlays
+          .single;
+      expect(o.timed, isFalse);
+      expect(o.urlAt(now, replay: scan), 'https://e.org/l.json');
+    });
+
+    test('tile and WMS layers fill tokens instead of the refresh stamp', () {
+      final t = ov('"type": "tiles", "refreshMinutes": 5, '
+              '"url": "https://t.e.org/{yyyy}{MM}{dd}{HH}{mm}/{z}/{x}/{y}.png"')
+          .overlays
+          .single;
+      expect(t.tileUrlAt(now, replay: scan),
+          'https://t.e.org/201305201956/{z}/{x}/{y}.png');
+      expect(t.tileUrlAt(now), 'https://t.e.org/202609281200/{z}/{x}/{y}.png');
+
+      final w = ov('"type": "wms", "url": "https://g.e.org/wms", '
+              '"layers": "L", "params": {"TIME": "{time}", "k": "x"}')
+          .overlays
+          .single;
+      expect(w.timed, isTrue);
+      expect(w.wmsParamsAt(now, replay: scan),
+          {'TIME': '2013-05-20T19:56:00Z', 'k': 'x'});
+
+      final plain = ov('"type": "wms", "url": "https://g.e.org/wms", '
+              '"layers": "L", "refreshMinutes": 5')
+          .overlays
+          .single;
+      expect(plain.timed, isFalse);
+      expect(plain.wmsParamsAt(now).keys, ['_']);
+    });
+  });
+
+  group('point icons', () {
+    Addon ov(String body, {String? baseDir}) => parseAddon(
+      '{"id": "t", "name": "T", "overlays": [{"id": "o", '
+      '"type": "geojson", "url": "https://e.org/c.json", $body}]}',
+      path: 't',
+      baseDir: baseDir,
+    );
+
+    test('reads an icon, images and a rotation property', () {
+      final a = ov(
+        '"icon": "arrow", "rotate": "heading", "rotateOffset": 180, '
+        '"icons": {"van": "icons/van.png", "truck": "https://e.org/t.webp"}',
+        baseDir: '/addons/x',
+      );
+      expect(a.warnings, isEmpty, reason: a.warnings.join());
+      final o = a.overlays.single;
+      expect(o.icon, 'arrow');
+      expect(o.icons, {
+        'van': '/addons/x/icons/van.png',
+        'truck': 'https://e.org/t.webp',
+      });
+      expect(o.rotateKey, 'heading');
+      expect(o.rotateOffset, 180);
+    });
+
+    test('bad icons are warned about and left out, the layer kept', () {
+      final a = ov(
+        '"icon": "rocket", "icons": {"up": "../up.png", "s": "s.svg"}',
+        baseDir: '/addons/x',
+      );
+      expect(a.overlays.single.icon, isNull);
+      expect(a.overlays.single.icons, isEmpty);
+      expect(a.warnings, hasLength(3), reason: a.warnings.join('\n'));
+      expect(a.warnings.join(), allOf(contains('rocket'),
+          contains('outside the addon folder'), contains('.png')));
+      final linked = ov('"icons": {"van": "icons/van.png"}');
+      expect(linked.overlays.single.icons, isEmpty,
+          reason: 'a link install has no folder to hold an image');
+    });
+
+    test('a point uses its own marker-symbol when the layer knows it', () {
+      final o = ov('"icon": "arrow", "icons": {"van": "https://e.org/v.png"}')
+          .overlays
+          .single;
+      final pts = parseGeoJson('''
+{"type": "FeatureCollection", "features": [
+ {"type": "Feature", "properties": {"marker-symbol": "van"},
+  "geometry": {"type": "Point", "coordinates": [-97, 35]}},
+ {"type": "Feature", "properties": {"marker-symbol": "star"},
+  "geometry": {"type": "Point", "coordinates": [-97, 35]}},
+ {"type": "Feature", "properties": {"marker-symbol": "rocket"},
+  "geometry": {"type": "Point", "coordinates": [-97, 35]}}]}
+''').points;
+      expect([for (final p in pts) o.iconFor(p)], ['van', 'star', 'arrow']);
+    });
   });
 
   test('theme keys match what the UI palette can set', () {

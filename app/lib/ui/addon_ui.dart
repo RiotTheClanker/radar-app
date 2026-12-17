@@ -18,8 +18,9 @@ import 'geo.dart';
 import 'workspace_state.dart';
 import 'wx_theme.dart';
 
-/// The glyph for a place group's `icon` name. Every name in [placeIcons]
-/// has one; anything else was already turned into `pin` by the loader.
+/// The glyph for a place group's or an overlay point's `icon` name. Every
+/// name in [placeIcons] has one; anything else was already turned into `pin`
+/// by the loader.
 IconData placeIconData(String name) => switch (name) {
       'home' => Icons.home,
       'shelter' => Icons.shield,
@@ -34,6 +35,8 @@ IconData placeIconData(String name) => switch (name) {
       'tower' => Icons.cell_tower,
       'airport' => Icons.flight,
       'water' => Icons.water_drop,
+      // Points north, so a rotation is the heading it shows.
+      'arrow' => Icons.navigation,
       _ => Icons.place,
     };
 
@@ -155,7 +158,7 @@ void showFeatureDetail(BuildContext context, AddonOverlay o, GeoPoint p) {
 
 const _styleKeys = {
   'stroke', 'stroke-width', 'stroke-opacity', 'fill', 'fill-opacity', //
-  'marker-color', 'marker-size', 'marker-symbol',
+  'marker-color', 'marker-size', 'marker-symbol', 'marker-rotation',
 };
 
 /// Addons: what is installed, what each adds, what went wrong, and the

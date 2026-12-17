@@ -6,6 +6,8 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:radar_app/data/addons.dart';
 import 'package:radar_app/data/radar_source.dart';
 import 'package:radar_app/state/pane_controller.dart';
@@ -143,6 +145,82 @@ void main() {
       Wx.apply(p);
       expect(wxPaletteGeneration.value, gen + 1,
           reason: 're-applying the same palette is free');
+    });
+  });
+
+  group('a timed overlay in replay', () {
+    late WorkspaceState w;
+    late List<String> asked;
+    var status = 200;
+
+    Future<void> until(bool Function() ok) async {
+      for (var i = 0; i < 200 && !ok(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    setUp(() {
+      asked = [];
+      status = 200;
+      w = WorkspaceState()
+        ..overlayClient = MockClient((r) async {
+          asked.add(r.url.toString());
+          return http.Response(
+              '{"type": "Point", "coordinates": [-97, 35]}', status);
+        });
+      w.setAddons([
+        parseAddon(
+          '{"id": "b", "name": "B", "overlays": [{"id": "l", '
+          '"type": "geojson", "url": "https://e.org/s.geojson?at={time}"}]}',
+          path: 'b',
+        ),
+      ]);
+    });
+    tearDown(() => w.dispose());
+
+    test('asks for the scan on screen, once a minute of it, then live', () async {
+      final o = w.overlays.single;
+      await until(() => w.overlayShapes[o.key] != null);
+      expect(asked, hasLength(1));
+      expect(asked.single, isNot(contains('{time}')), reason: 'live: now');
+
+      w.setHistoryTime(DateTime.utc(2013, 5, 20, 20));
+      final scan = DateTime.utc(2013, 5, 20, 19, 56, 41);
+      expect(w.overlayShapesAt(o, frameTime: scan), isNull,
+          reason: 'never the live picture over the past');
+      await until(() => w.overlayShapesAt(o, frameTime: scan) != null);
+      expect(asked.last, 'https://e.org/s.geojson?at=2013-05-20T19:56:00Z');
+
+      w.overlayShapesAt(o, frameTime: scan.add(const Duration(seconds: 10)));
+      await pumpEventQueue();
+      expect(asked, hasLength(2), reason: 'same minute: from what is held');
+
+      final next = scan.add(const Duration(minutes: 4));
+      expect(w.overlayShapesAt(o, frameTime: next), isNotNull,
+          reason: 'the nearest held scan stands in while the next loads');
+      await until(() => asked.length == 3);
+      expect(asked.last, endsWith('at=2013-05-20T20:00:00Z'));
+
+      w.setHistoryTime(null);
+      await until(() => asked.length == 4);
+      expect(asked.last, isNot(contains('2013')));
+      expect(w.overlayShapesAt(o), same(w.overlayShapes[o.key]));
+    });
+
+    test('a server that says no is not asked on every redraw', () async {
+      final o = w.overlays.single;
+      await until(() => asked.isNotEmpty);
+      status = 500;
+      w.setHistoryTime(DateTime.utc(2013, 5, 20, 20));
+      final scan = DateTime.utc(2013, 5, 20, 19, 56);
+      w.overlayShapesAt(o, frameTime: scan);
+      await until(() => w.overlayErrors.containsKey(o.key));
+      for (var i = 0; i < 5; i++) {
+        w.overlayShapesAt(o, frameTime: scan);
+        await pumpEventQueue();
+      }
+      expect(asked.where((u) => u.contains('2013')), hasLength(1));
+      expect(w.overlayErrors[o.key], contains('500'));
     });
   });
 }
