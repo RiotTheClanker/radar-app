@@ -42,7 +42,7 @@ Version: $VERSION
 Section: science
 Priority: optional
 Architecture: $ARCH
-Depends: libgtk-3-0, libstdc++6, zlib1g, libbz2-1.0
+Depends: libc6 (>= 2.35), libgtk-3-0, libstdc++6, zlib1g, libbz2-1.0
 Installed-Size: $INSTALLED_KB
 Maintainer: Taa'a Yuku Radar contributors
 Description: Free weather radar with on-device NEXRAD processing
