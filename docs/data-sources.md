@@ -154,6 +154,15 @@ different city — so it is a last resort that only sets the initial radar site.
 Nothing is requested at startup, and the app works fine with location
 refused: it opens on the default site.
 
+**Live location** (`lib/data/live_location.dart`, `lib/state/live_tracker.dart`)
+is a `geolocator` position stream, GPS only. It never falls back to IP: an IP
+lookup polled every few seconds would be a third-party request that says
+nothing new, since it resolves the carrier rather than the car. It runs only
+while the app is on screen — no background permission, no foreground
+service — and makes no network requests of its own. Panning the map while
+following does fetch basemap and addon tiles for wherever you look, as any
+pan does.
+
 ## Choosing the radar to open on
 
 `lib/data/nearest_site.dart` does not simply take the geometrically closest

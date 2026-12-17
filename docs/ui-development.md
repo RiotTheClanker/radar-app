@@ -38,7 +38,7 @@ final shared = WorkspaceState();   // starts the alert poll and the clock
 | Alerts | `alerts`, `alertLayers`, `alertError`, `toggleAlertLayer()`, `refreshAlerts()`, `resolveAlertOutlines()` |
 | SPC | `outlook`, `reports`, `showOutlook`, `showReports`, `toggleOutlook()`, `toggleReports()` |
 | Lightning | `strikes`, `lightning`, `showLightning`, `setLightning()` |
-| Map chrome | `basemap`, `setBasemap()`, `showKey`, `toggleKey()`, `myLocation`, `setMyLocation()` |
+| Map chrome | `basemap`, `setBasemap()`, `showKey`, `toggleKey()`, `myLocation`, `setMyLocation()`, `live` (the `LiveTracker`: `start()`, `stop()`, `setFollowing()`, `status`, `track`) |
 | Palettes | `paletteGeneration`, `bumpPalette()` |
 | Replay | `historyTime`, `setHistoryTime()` |
 | The clock | `frameIndex`, `playing`, `frameCount`, `loopLength`, `togglePlay()`, `step()`, `setFrameIndex()`, `setFrameCount()`, `reportFrames()`, `forgetPane()` |
