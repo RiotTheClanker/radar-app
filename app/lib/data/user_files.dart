@@ -70,6 +70,16 @@ Directory addonDir() {
 File addonSettingsFile() =>
     File('${_home()}/.config/$appSlug/addon-settings.json');
 
+/// Where the desktop page window keeps its browser profile (WebView2's
+/// cookies and cache). Not beside the executable, where the plugin would
+/// put it: under Program Files that is read-only and the window fails to
+/// open.
+Directory webviewDataDir() {
+  final dir = Directory('${_home()}/.config/$appSlug/webview');
+  if (!dir.existsSync()) dir.createSync(recursive: true);
+  return dir;
+}
+
 /// Save a PNG snapshot and return the file written.
 File saveSnapshot(Uint8List png, String label) {
   final dir = Directory('${_home()}/Pictures/$appSlug');

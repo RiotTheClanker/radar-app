@@ -1,12 +1,15 @@
 name: radar_app
 description: "Free, open weather radar. NEXRAD Level 2/3 decoded on your device."
 publish_to: 'none'
-version: 0.3.4+11
+version: 0.3.5+12
 
 environment:
   sdk: ^3.12.2
 
 dependencies:
+  # Addon pages open in a window of their own on Windows and Linux
+  # (WebView2, WebKitGTK); see lib/ui/web_window.dart.
+  desktop_webview_window: ^0.4.3
   flutter:
     sdk: flutter
   flutter_map: ^8.3.1
@@ -17,6 +20,10 @@ dependencies:
   latlong2: ^0.10.1
   rust_lib_radar_app:
     path: rust_builder
+  # Where an addon page cannot open inside the app, the system browser.
+  url_launcher: ^6.3.3
+  # Addon pages on Android, in a panel over the map.
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:

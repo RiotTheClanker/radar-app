@@ -20,6 +20,7 @@ import 'dart:ui';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
+import 'addon_pages.dart';
 import 'geojson.dart';
 import 'identity.dart';
 import 'nexrad_sites.g.dart';
@@ -65,6 +66,7 @@ class AddonOverlay {
     this.icons = const {},
     this.rotateKey,
     this.rotateOffset = 0,
+    this.pageTemplate,
   });
 
   /// `addonId/overlayId`, unique across every loaded addon.
@@ -116,6 +118,17 @@ class AddonOverlay {
   /// GeoJSON detail finer than this is dropped on load (see
   /// `simplifyShapes`). 0 keeps every vertex.
   final double simplifyMeters;
+
+  /// GeoJSON only: the page a tapped feature opens, as a template filled
+  /// from its properties (see `fillPageTemplate`). Filled at tap time,
+  /// because a live feed's features change under it.
+  final String? pageTemplate;
+
+  /// The page [properties] (a tapped feature's) open, if any.
+  AddonPage? pageFor(Map<String, Object?> properties) {
+    final t = pageTemplate;
+    return t == null ? null : pageFromTemplate(t, properties);
+  }
 
   /// The icon GeoJSON points get when they do not name one with
   /// `marker-symbol`: a name from [pointIcons] or from [icons]. Null draws
@@ -240,10 +253,28 @@ class WmsSpec {
 
 /// One ground location: a shelter, a spotter post, a school, home.
 class Place {
-  const Place(this.name, this.pos, {this.notes});
+  const Place(
+    this.name,
+    this.pos, {
+    this.notes,
+    this.page,
+    this.fields = const {},
+  });
   final String name;
   final LatLng pos;
   final String? notes;
+
+  /// The web page tapping it can open: the item's own `page`, or its
+  /// group's `page` template filled from [fields].
+  final AddonPage? page;
+
+  /// Everything the place was written with — an item's keys, a CSV row by
+  /// its header, a GeoJSON point's properties — for its group's `page`
+  /// template to draw on.
+  final Map<String, Object?> fields;
+
+  Place withPage(AddonPage? p) =>
+      Place(name, pos, notes: notes, page: p, fields: fields);
 }
 
 /// A set of places switched on and off together.
@@ -769,6 +800,15 @@ AddonOverlay? _overlay(Object? v, int i, _Ctx ctx) {
     ctx.warnings.add('$what: "rotate" should name the property holding the '
         'direction, e.g. "heading"');
   }
+  String? pageTemplate;
+  if (v['page'] != null) {
+    if (kind != OverlayKind.geojson) {
+      ctx.warnings.add('$what: "page" is for geojson overlays, whose '
+          'features can be tapped');
+    } else {
+      pageTemplate = _overlayPage(v['page'], what, ctx);
+    }
+  }
   return AddonOverlay(
     key: '${ctx.addonId}/$id',
     addonId: ctx.addonId,
@@ -795,6 +835,7 @@ AddonOverlay? _overlay(Object? v, int i, _Ctx ctx) {
     icons: icons,
     rotateKey: rotateKey,
     rotateOffset: _dbl(v['rotateOffset']) ?? 0,
+    pageTemplate: pageTemplate,
   );
 }
 
@@ -830,6 +871,64 @@ Map<String, String> _iconImages(Object? v, String what, _Ctx ctx) {
     }
   });
   return out;
+}
+
+/// An overlay's `page`: a template for its features' properties. It is
+/// checked as far as it can be without a feature — a literal URL must be a
+/// web page now; a template can only be checked once it is filled.
+String? _overlayPage(Object? raw, String what, _Ctx ctx) {
+  final t = _str(raw);
+  if (t == null) {
+    ctx.warnings.add('$what: "page" should be a link or a template');
+    return null;
+  }
+  final problem = pageTemplateProblem(t);
+  if (problem != null) {
+    ctx.warnings.add('$what: "page" $problem');
+    return null;
+  }
+  if (!isPageTemplate(t) && AddonPage.web(t) == null) {
+    ctx.warnings.add('$what: "page" must be an http(s) link, with no '
+        'user:password@ in it');
+    return null;
+  }
+  return t;
+}
+
+/// A place item's own `page`: a web page, or for a folder addon a file in
+/// it. A literal, never a template: an item that wants a field in its link
+/// can just write the link.
+AddonPage? _itemPage(Object? raw, String what, _Ctx ctx) {
+  final s = _str(raw);
+  if (s == null) {
+    ctx.warnings.add('$what: "page" should be a link');
+    return null;
+  }
+  if (s.startsWith('http://') || s.startsWith('https://')) {
+    final p = AddonPage.web(s);
+    if (p == null) {
+      ctx.warnings.add('$what: "page" "$s" is not a link this app opens '
+          '(it needs a host, and no user:password@)');
+    }
+    return p;
+  }
+  if (RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:').hasMatch(s) &&
+      !RegExp(r'^[A-Za-z]:[\\/]').hasMatch(s)) {
+    ctx.warnings.add('$what: "page" must be http(s) or a file in the addon');
+    return null;
+  }
+  final base = ctx.baseDir;
+  if (base == null) {
+    ctx.warnings.add('$what: "page" "$s" is a file, and only a folder addon '
+        'has files; an addon installed from a link needs an http(s) page');
+    return null;
+  }
+  final path = ctx.file(s, '$what "page"');
+  // Absolute, so the window gets a real file:// link and the check on
+  // where the page may go compares like with like.
+  return path == null
+      ? null
+      : AddonPage.file(File(path).absolute.path, Directory(base).absolute.path);
 }
 
 WmsSpec? _wms(Map v, String what, _Ctx ctx) {
@@ -910,6 +1009,13 @@ PlaceGroup? _placeGroup(Object? v, int i, _Ctx ctx) {
         _str(p['name']) ?? 'Place ${k + 1}',
         LatLng(lat, lon),
         notes: _str(p['notes']),
+        page: p['page'] == null
+            ? null
+            : _itemPage(p['page'], '$what item #${k + 1}', ctx),
+        fields: {
+          for (final e in p.entries)
+            if (e.key is String) e.key as String: e.value,
+        },
       ));
     }
   }
@@ -933,6 +1039,7 @@ PlaceGroup? _placeGroup(Object? v, int i, _Ctx ctx) {
     ctx.warnings.add('$what: has no places');
     return null;
   }
+  if (v['page'] != null) _applyGroupPage(v['page'], places, what, ctx);
   var icon = _str(v['icon']) ?? 'pin';
   if (!placeIcons.contains(icon)) {
     ctx.warnings.add('$what: unknown icon "$icon", using "pin" '
@@ -948,6 +1055,46 @@ PlaceGroup? _placeGroup(Object? v, int i, _Ctx ctx) {
     color: parseColor(v['color']) ?? const Color(0xFFFFFFFF),
     visibleByDefault: v['visible'] != false,
   );
+}
+
+/// A group's `page`, given to each of [places] that has none of its own.
+///
+/// A template is filled from each place's fields; one naming a field some
+/// places lack leaves those without a page, and says how many, since a
+/// typo in the field name shows up as every place missing it.
+void _applyGroupPage(
+  Object? raw,
+  List<Place> places,
+  String what,
+  _Ctx ctx,
+) {
+  final t = _str(raw);
+  if (t == null) {
+    ctx.warnings.add('$what: "page" should be a link or a template');
+    return;
+  }
+  final problem = pageTemplateProblem(t);
+  if (problem != null) {
+    ctx.warnings.add('$what: "page" $problem');
+    return;
+  }
+  AddonPage? literal;
+  if (!isPageTemplate(t)) {
+    literal = _itemPage(t, what, ctx);
+    if (literal == null) return;
+  }
+  var unfilled = 0;
+  for (var k = 0; k < places.length; k++) {
+    if (places[k].page != null) continue;
+    final page = literal ?? pageFromTemplate(t, places[k].fields);
+    if (page == null) unfilled++;
+    places[k] = places[k].withPage(page);
+  }
+  if (unfilled > 0) {
+    ctx.warnings.add('$what: "page" could not be filled for $unfilled of '
+        '${places.length} places (a field it names is missing, or the '
+        'result is not an http(s) link)');
+  }
 }
 
 ThemeSpec? _theme(Object? v, int i, _Ctx ctx) {
@@ -1050,6 +1197,20 @@ List<Place> parsePlacesCsv(String text) {
       at(nameCol).isEmpty ? 'Place ${out.length + 1}' : at(nameCol),
       LatLng(lat, lon),
       notes: notes.isEmpty ? null : notes,
+      // By header when there is one, so a group's `page` can name a
+      // column; a headerless file only has the four it is defined by.
+      fields: start == 1
+          ? {
+              for (var c = 0; c < head.length; c++)
+                if (rows.first[c].trim().isNotEmpty)
+                  rows.first[c].trim(): at(c),
+            }
+          : {
+              'name': at(nameCol),
+              'lat': at(latCol),
+              'lon': at(lonCol),
+              'notes': notes,
+            },
     ));
   }
   return out;
@@ -1098,6 +1259,7 @@ List<Place> placesFromGeoJson(String text) {
         p.pos,
         notes: (p.properties['notes'] ?? p.properties['description'])
             ?.toString(),
+        fields: p.properties,
       ),
   ];
 }

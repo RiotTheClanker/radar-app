@@ -93,7 +93,7 @@ The format is in [docs/addons.md](docs/addons.md), with
 **Map** — drag to pan, pinch or scroll to zoom. Long-press for a one-shot
 value readout. Toolbar, left to right: lightning source, 3D volume, alert
 layers (warnings / watches / advisories, and the full list),
-basemap, my location, aiming cursor, more
+basemap, my location, live location, aiming cursor, more
 (replay / measure / color key / sounding / snapshot / color tables), reload.
 
 **Color key** — a scale down the right edge showing what the colors mean for
@@ -125,6 +125,15 @@ button re-centers there. It uses GPS when you grant permission and falls back
 to IP geolocation otherwise, which is city-level and on mobile data resolves
 your carrier rather than you. Nothing is asked for at startup and the app
 works fine with location refused — it just opens on the default site.
+
+**Live location** — for chasing. Press the live-location button (next to my
+location) and your position keeps updating on the map as an arrow pointing
+the way you're driving, with the map following you. Drag the map to look
+around and it stops following; press the button again to be followed, and
+once more to turn live location off. The status bar shows your speed, and
+says GPS LOST, with the marker greyed at your last position, when fixes stop.
+It uses GPS only, runs only while the app is on screen, and sends your
+position nowhere.
 
 **Files** — drop `.pal` color tables in `~/.config/taa-yuku-radar/palettes/`,
 and addons in `~/.config/taa-yuku-radar/addons/`.
@@ -183,7 +192,7 @@ Package a `.deb`:
 
 ```
 cd app && flutter build linux --release && cd ..
-./packaging/build-deb.sh 0.3.4   # the version you are packaging
+./packaging/build-deb.sh 0.3.5   # the version you are packaging
 ```
 
 Full setup, the test commands, code generation and the release process are in

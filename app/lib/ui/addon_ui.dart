@@ -15,6 +15,7 @@ import '../data/addons.dart';
 import '../data/geojson.dart';
 import '../data/nexrad_sites.g.dart';
 import 'geo.dart';
+import 'web_window.dart';
 import 'workspace_state.dart';
 import 'wx_theme.dart';
 
@@ -58,9 +59,10 @@ void showPlaceDetail(
   // is the most useful answer for "what can the radar see here" anyway.
   final el = elevationDeg ?? 0.5;
   final kft = beamHeightM(km * 1000, el) * 3.28084 / 1000.0;
+  final page = place.page;
   showModalBottomSheet<void>(
     context: context,
-    builder: (_) => SafeArea(
+    builder: (sheet) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
         child: Column(
@@ -110,6 +112,14 @@ void showPlaceDetail(
               '${place.pos.longitude.toStringAsFixed(4)}',
               style: Wx.mono.copyWith(color: Wx.textDim),
             ),
+            if (page != null)
+              OpenPageButton(
+                page: page,
+                onOpen: () {
+                  Navigator.of(sheet).pop();
+                  openAddonPage(context, page, title: place.name);
+                },
+              ),
           ],
         ),
       ),
@@ -124,9 +134,11 @@ void showFeatureDetail(BuildContext context, AddonOverlay o, GeoPoint p) {
       // Styling keys are how it looks, not what it is.
       if (!_styleKeys.contains(e.key) && e.value != null) e,
   ];
+  final page = o.pageFor(p.properties);
+  final title = p.style.label ?? o.name;
   showModalBottomSheet<void>(
     context: context,
-    builder: (_) => SafeArea(
+    builder: (sheet) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
         child: Column(
@@ -134,7 +146,7 @@ void showFeatureDetail(BuildContext context, AddonOverlay o, GeoPoint p) {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              p.style.label ?? o.name,
+              title,
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
@@ -148,6 +160,14 @@ void showFeatureDetail(BuildContext context, AddonOverlay o, GeoPoint p) {
               Padding(
                 padding: const EdgeInsets.only(bottom: 3),
                 child: Text('${e.key}: ${e.value}', style: Wx.mono),
+              ),
+            if (page != null)
+              OpenPageButton(
+                page: page,
+                onOpen: () {
+                  Navigator.of(sheet).pop();
+                  openAddonPage(context, page, title: title);
+                },
               ),
           ],
         ),

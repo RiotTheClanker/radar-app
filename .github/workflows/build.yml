@@ -50,8 +50,11 @@ jobs:
       - name: system deps
         run: |
           sudo apt-get update
+          # libwebkit2gtk/libsoup: the addon page window
+          # (desktop_webview_window).
           sudo apt-get install -y clang cmake ninja-build pkg-config \
-            libgtk-3-dev liblzma-dev fakeroot
+            libgtk-3-dev liblzma-dev fakeroot \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
       - run: flutter pub get
         working-directory: app
       - run: flutter analyze

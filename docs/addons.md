@@ -4,12 +4,22 @@ An addon is a JSON file that adds things the app does not ship for everyone:
 **radar sites** (with their own data source — a bucket, a web listing, or a
 folder on this device, and in NEXRAD or in [your own parser's
 output](open-format.md)), **map overlays**, **ground locations**, **themes**,
-and **colour tables**. It is for the niche uses — a
+**colour tables**, and **web pages** its places and points open. It is for the niche uses — a
 county's roads and shelters, a university radar nobody put on AWS, a chase
 team's own tile server, a red night-vision theme.
 
-An addon is data, never code. Nothing in one runs; the worst a bad addon can
-do is point at a URL that does not answer.
+An addon is data, never code. Nothing in the addon itself runs; the worst a
+bad addon can do is point at a URL that does not answer.
+
+The one place that changes is [pages](#pages): an addon can name a web page
+for a place or a map point, and a web page runs its own code. It runs in a
+browser window, only when you tap **Open page**, sandboxed from the app —
+see [what a page can and cannot do](#what-a-page-can-and-cannot-do).
+
+That is also how an addon grows past what a manifest can say. For anything
+more, run your own server — on your machine, your network, or the web — and
+write an addon that points at it: GeoJSON overlays it serves, tiles it
+renders, pages it hosts. The addon stays a description; the server is yours.
 
 Working examples are in [addons/examples/](addons/examples/).
 
@@ -265,13 +275,15 @@ since the data and any token travel in the clear.
 | `simplify` | GeoJSON only: drop detail finer than this many metres when loading — rings smaller than about three times it, and vertices closer than it to the line. For heavy live feeds; a few hundred metres keeps a map-scale shape and saves thousands of polygons |
 | `refreshMinutes` | Refetch a GeoJSON `url` this often, or give a tile or WMS layer fresh tiles this often (for a radar mosaic); 0 (default) fetches once |
 | `minZoom`, `maxZoom` | Only drawn between these zooms |
+| `page` | GeoJSON only: the web page a tapped point opens, a template filled from its properties. See [Pages](#pages) |
 | `visible` | `false` to start switched off |
 | `attribution` | Shown on the map while the layer is on. **Required by most tile providers** |
 
 Overlays are switched on and off in **Layers → ADDONS**. A layer that is on
 but failed to load says why there.
 
-Tapping a GeoJSON point shows its properties.
+Tapping a GeoJSON point shows its properties, and an **Open page** button if
+the overlay has a `page`.
 
 ### Time in overlay URLs
 
@@ -386,6 +398,90 @@ order and go by name (`lat`/`latitude`, `lon`/`lng`/`longitude`,
 Tapping a place gives its distance and bearing from the pane's radar, and how
 high the beam is over it at the current tilt — the answer to "why can't the
 radar see the rotation I can see from here".
+
+A place, or a whole group, can also open a web page: see [Pages](#pages).
+
+## Pages
+
+A place or a GeoJSON point can open a web page — a traffic camera, a stream,
+a road-closure map, a page your own server makes. Its sheet then has an
+**Open page** button, with the page's host beside it.
+
+```json
+"places": [
+  {
+    "id": "cams", "name": "Traffic cameras", "icon": "camera",
+    "page": "https://cams.example.org/view?id={camId}",
+    "items": [
+      { "name": "I-70 at Fifth St", "lat": 38.79, "lon": -90.49, "camId": 112 },
+      { "name": "Home driveway", "lat": 38.70, "lon": -90.60,
+        "page": "http://192.168.1.20:8080/" },
+      { "name": "Shelter map", "lat": 38.75, "lon": -90.55,
+        "page": "pages/shelter.html" }
+    ]
+  }
+],
+"overlays": [
+  {
+    "id": "dot-cams", "name": "DOT cameras", "type": "geojson",
+    "url": "https://example.org/cameras.geojson",
+    "page": "{url}"
+  }
+]
+```
+
+| Where | `page` is |
+|---|---|
+| a place item | its link: an `http(s)` URL, or a file in a folder addon |
+| a place group | a template for every item without its own `page`, filled from the item's fields — its keys, a CSV's columns by header, a GeoJSON point's properties |
+| a GeoJSON overlay | a template filled from the tapped point's properties |
+
+In a template, `{field}` is replaced by that field, percent-encoded. A
+template that is nothing but `{field}` takes the field as the whole link,
+for data that already carries a URL. An item missing a field the template
+names gets no page; the loader warns how many.
+
+**What can be opened:**
+
+- `https://` and `http://` pages, including your own machine and network —
+  `http://localhost:8080/`, `http://192.168.1.20/` — for a server you run
+  next to the app. Plain `http` is marked **not encrypted**.
+- A `.html` file inside a folder addon, written like any other `file` path
+  (relative, inside the folder).
+- Not `user:password@` links, which are how a link is made to look like
+  another site; not any other scheme. A filled-in template must come out as
+  an `http(s)` page — its values are data, and for a live overlay someone
+  else's server, so it never gets to pick a file on this device.
+
+**Where it opens:**
+
+| Platform | |
+|---|---|
+| Windows | A window of its own (WebView2), which you can move to another screen. Its title bar shows the host |
+| Linux | A window of its own (WebKitGTK; the `.deb` depends on `libwebkit2gtk-4.1-0`). Its title bar shows the host |
+| Android | A panel over the map, dragged by its top bar and resized from its corner, showing the host and a lock. One at a time |
+
+It goes to your system browser instead, and says so, where the window cannot
+show it: on Windows without the WebView2 runtime (Windows 10 may lack it),
+and on Android for plain `http`, which Android blocks inside apps.
+
+### What a page can and cannot do
+
+A page is someone else's code, and is treated that way:
+
+- It opens only when you tap **Open page**. Nothing opens one by itself.
+- It runs in the platform's web view, with that web view's sandbox. The app
+  registers nothing a page can call: no bridge into the app, its settings,
+  or its data.
+- Every navigation it makes is checked. A web page may go anywhere on the
+  web, but never to a file on this device. A local page may open other files
+  in its own addon folder and nothing outside it. `javascript:`, `data:`,
+  `intent:`, `mailto:` and app links are refused.
+- Camera and microphone requests are refused on Windows. Elsewhere they
+  are the web view's own permission prompt.
+- Like any browser, it keeps cookies and cache: on Windows in
+  `.config/taa-yuku-radar/webview`, elsewhere wherever that platform's web
+  view keeps them for this app.
 
 ## Themes
 
@@ -534,6 +630,8 @@ the addon's `url`), or on the phone itself.
 | `lib/data/geojson.dart` | GeoJSON → shapes |
 | `lib/ui/workspace_state.dart` | enabled addons, the merged site list, layer toggles, overlay fetches, the theme |
 | `lib/ui/addon_ui.dart` | the Addons dialog and the place/feature sheets |
+| `lib/data/addon_pages.dart` | what a `page` may be, templates, and where an opened page may navigate |
+| `lib/ui/web_window.dart` | the page window: desktop window, Android panel, browser fallback |
 | `lib/ui/wx_theme.dart` | `WxPalette` — what a theme can change |
 
 Adding a field: parse it in `addons.dart` with a warning for a bad value,

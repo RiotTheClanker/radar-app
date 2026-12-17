@@ -28,6 +28,7 @@ import '../data/geojson.dart';
 import '../data/hydrometeor.dart';
 import '../data/identity.dart';
 import '../data/lightning.dart';
+import '../data/live_location.dart';
 import '../data/nexrad_sites.g.dart';
 import '../data/radar_source.dart';
 import '../data/storm_motion.dart';
@@ -38,6 +39,7 @@ import 'alert_sheets.dart';
 import 'color_key.dart';
 import 'geo.dart';
 import 'hydro_legend.dart';
+import '../state/live_tracker.dart';
 import '../state/pane_controller.dart';
 import '../state/tile_health.dart';
 import 'pane_models.dart';
@@ -64,6 +66,7 @@ class RadarPane extends StatefulWidget {
     required this.autoLoad,
     this.initialCenter,
     this.initialZoom,
+    this.onUserPanned,
   });
 
   /// Stable index within the workspace, used to key this pane's contribution
@@ -117,8 +120,37 @@ class RadarPane extends StatefulWidget {
   final LatLng? initialCenter;
   final double? initialZoom;
 
+  /// The user dragged this pane's map somewhere — a pan, not a zoom. The
+  /// workspace uses it to stop live location following: once someone has
+  /// moved the map to look at something, snapping it back on the next fix
+  /// would be the map fighting them.
+  final void Function(int paneId)? onUserPanned;
+
   @override
   State<RadarPane> createState() => RadarPaneState();
+}
+
+/// Whether a map move from [source] that took the centre from [from] to [to]
+/// is the user panning away.
+///
+/// Drags, flings and arrow keys pan. Zooming does not count, even though a
+/// pinch or a scroll-wheel zoom can shift the centre a little around the
+/// fingers or the cursor: zooming in on the storm while following is the
+/// normal thing to do, and should not end the follow. The next fix puts the
+/// centre back at the new zoom.
+bool breaksFollow(MapEventSource source, LatLng from, LatLng to) {
+  final pans = switch (source) {
+    MapEventSource.dragStart ||
+    MapEventSource.onDrag ||
+    MapEventSource.flingAnimationController ||
+    MapEventSource.keyboard =>
+      true,
+    _ => false,
+  };
+  if (!pans) return false;
+  const eps = 1e-9;
+  return (from.latitude - to.latitude).abs() > eps ||
+      (from.longitude - to.longitude).abs() > eps;
 }
 
 /// Draws one pane. Everything it draws lives in [PaneController]; this class
@@ -877,6 +909,14 @@ class RadarPaneState extends State<RadarPane> {
         ),
         onMapEvent: (evt) {
           _maybeSwitchMosaic();
+          if (evt is MapEventWithMove &&
+              breaksFollow(
+                evt.source,
+                evt.oldCamera.center,
+                evt.camera.center,
+              )) {
+            widget.onUserPanned?.call(widget.paneId);
+          }
           // Only a real gesture propagates to the linked panes. Echoing a
           // move that arrived from another pane is how view linking turns
           // into an infinite loop between two maps. A locked pane says
@@ -1240,7 +1280,9 @@ class RadarPaneState extends State<RadarPane> {
         if (shared.placeGroups.any(shared.placesOn))
           MarkerLayer(markers: _placeMarkers(shared)),
         MarkerLayer(markers: _sites()),
-        if (shared.myLocation != null)
+        if (shared.live.track.fix case final fix? when shared.live.on)
+          ..._liveLayers(shared, fix)
+        else if (shared.myLocation != null)
           MarkerLayer(
             markers: [
               Marker(
@@ -1250,13 +1292,80 @@ class RadarPaneState extends State<RadarPane> {
                 child: const Icon(
                   Icons.my_location,
                   size: 14,
-                  color: Color(0xFF64B5F6),
+                  color: _youColor,
                 ),
               ),
             ],
           ),
       ],
     );
+  }
+
+  static const _youColor = Color(0xFF64B5F6);
+
+  /// The live-location marker: an accuracy circle, and an arrow pointing the
+  /// way you are going (a dot when there is no heading yet). Greyed when the
+  /// fix has gone stale, so a marker stuck at the last good position cannot
+  /// be mistaken for where you are now.
+  List<Widget> _liveLayers(WorkspaceState shared, LiveFix fix) {
+    final lost = shared.live.status == LiveStatus.lost;
+    final color = lost ? const Color(0xFF9E9E9E) : _youColor;
+    final heading = shared.live.track.heading;
+    final acc = fix.accuracyM;
+    return [
+      // Only worth drawing once it is bigger than the marker; a 5 m circle
+      // is a ring around the arrow that says nothing.
+      if (acc != null && acc >= 15)
+        CircleLayer(
+          circles: [
+            CircleMarker(
+              point: fix.position,
+              radius: acc,
+              useRadiusInMeter: true,
+              color: color.withValues(alpha: 0.12),
+              borderColor: color.withValues(alpha: 0.5),
+              borderStrokeWidth: 1,
+            ),
+          ],
+        ),
+      MarkerLayer(
+        markers: [
+          Marker(
+            point: fix.position,
+            width: 26,
+            height: 26,
+            child: heading == null
+                ? Center(
+                    child: Container(
+                      width: 14,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        color: color,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                        boxShadow: const [
+                          BoxShadow(blurRadius: 3, color: Colors.black54),
+                        ],
+                      ),
+                    ),
+                  )
+                // The map never rotates (rotation is switched off above), so
+                // screen-up is north and the course can be applied as is.
+                : Transform.rotate(
+                    angle: heading * math.pi / 180,
+                    child: Icon(
+                      Icons.navigation,
+                      size: 26,
+                      color: color,
+                      shadows: const [
+                        Shadow(blurRadius: 3, color: Colors.black),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    ];
   }
 
   /// Station plots: temperature over dewpoint, at each reporting station.

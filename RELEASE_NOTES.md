@@ -1,4 +1,4 @@
-<!-- version: v0.3.4 -->
+<!-- version: v0.3.5 -->
 <!--
   The notes for the NEXT release. CI reads this file at tag time and refuses
   to publish if the version marker above does not match the tag, so update
@@ -6,30 +6,24 @@
   GitHub's generated commit list is appended below whatever is written here.
 -->
 
-### Storm-relative velocity now uses the real storm motion
+### The Linux .deb starts on older computers and distros again
 
-Storm-relative velocity used to subtract one fixed motion (from 240° at
-12 knots) for every storm, so on most days rotation was harder to see than it
-should be. It now subtracts the storms' actual motion, taken in this order:
+The `.deb` in 0.3.3 and 0.3.4 was built on a newer Ubuntu than before, and it
+picked up two requirements by accident:
 
-- the motion you type in yourself, if you've set one;
-- the mean motion of the storms NOAA is tracking on that radar;
-- an estimate from the nearest weather balloon sounding;
-- the old fixed value, only when none of those is available, and labelled as
-  assumed.
+- glibc 2.43, so it would not start on Debian 13, Debian 12, Ubuntu 24.04 or
+  older ("version `GLIBC_2.43' not found");
+- a CPU with AVX2, so it would not start on most PCs from before about 2013
+  ("CPU ISA level is lower than required").
 
-A label on the map shows which motion is in use and where it came from. Tap it
-to type your own direction and speed, or to go back to Automatic.
+The package is built on Ubuntu 22.04 again and needs glibc 2.35 or newer and
+any 64-bit x86 CPU. A check in the build now stops a package with either
+problem from being released again (#93, #94).
 
-On archived scans of the Mayfield, Kentucky tornado (2021) and Hurricane
-Beryl's tornadoes in Louisiana (2024), the app's storm motion came within 4°
-and 2 knots of the one the National Weather Service used.
+### Zooming out and back in no longer downloads everything again
 
-### Velocity is unfolded
-
-Doppler radar can only measure speeds up to a limit, and faster winds "fold
-over" and show with the wrong sign, which can hide or fake rotation. Velocity,
-storm-relative velocity and rotation are now unfolded before they're drawn.
-Checked against the National Weather Service's own processed velocity on the
-same two storms, wrongly folded gates dropped from 2,930 to 20 and from 4,130
-to 3. The 3D view gets the same unfolding.
+Zooming out to the national mosaic used to download the last six mosaics
+every time, and zooming back in downloaded the local radar's loop again. The
+app now keeps what it has already downloaded, so switching back and forth only
+fetches scans that are new since last time. Storm tracks and mesocyclones reuse
+the same files too (#96).

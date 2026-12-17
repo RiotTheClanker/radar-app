@@ -3,7 +3,7 @@
   "name": "Example spotter pack",
   "version": "1.0",
   "author": "radar-app docs",
-  "description": "Places from a CSV, a boundary from GeoJSON, and a hillshade under the radar.",
+  "description": "Places from a CSV, a boundary from GeoJSON, a hillshade under the radar, and pages the spotter posts open.",
   "places": [
     {
       "id": "shelters",
@@ -19,8 +19,10 @@
       "color": "#64B5F6",
       "items": [
         { "name": "Post 1 — Hwy 9 overpass", "lat": 35.2078, "lon": -97.4442,
-          "notes": "Good view west and south-west" },
-        { "name": "Post 2 — Lake Thunderbird dam", "lat": 35.2186, "lon": -97.2481 }
+          "notes": "Good view west and south-west",
+          "page": "pages/post-1.html" },
+        { "name": "Post 2 — Lake Thunderbird dam", "lat": 35.2186, "lon": -97.2481,
+          "page": "https://www.weather.gov/oun/" }
       ]
     }
   ],

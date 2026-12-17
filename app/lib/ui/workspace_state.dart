@@ -32,6 +32,7 @@ import '../data/radar_source.dart';
 import '../data/spc_fetcher.dart';
 import '../data/surface_obs.dart';
 import '../src/rust/api/radar.dart';
+import '../state/live_tracker.dart';
 import '../state/strike_buffer.dart';
 import 'pane_models.dart';
 import 'request_cache.dart';
@@ -41,9 +42,15 @@ typedef OutlineResolver = Future<void> Function(List<WeatherAlert> alerts);
 
 class WorkspaceState extends ChangeNotifier {
   /// [loadAlerts] and [resolveOutlines] are for tests; the app uses the NWS.
-  WorkspaceState({AlertLoader? loadAlerts, OutlineResolver? resolveOutlines})
-      : _fetchAlerts = loadAlerts ?? fetchActiveAlerts,
-        _resolveOutlines = resolveOutlines ?? resolveZoneOutlines {
+  /// [live] likewise, to stand in for the GPS.
+  WorkspaceState({
+    AlertLoader? loadAlerts,
+    OutlineResolver? resolveOutlines,
+    LiveTracker? live,
+  })  : _fetchAlerts = loadAlerts ?? fetchActiveAlerts,
+        _resolveOutlines = resolveOutlines ?? resolveZoneOutlines,
+        live = live ?? LiveTracker() {
+    this.live.addListener(_onLive);
     _loadAlerts();
     _startClocks();
   }
@@ -86,6 +93,7 @@ class WorkspaceState extends ChangeNotifier {
     if (_paused || _disposed) return;
     _paused = true;
     _pausedAt = DateTime.now();
+    live.pause();
     for (final t in [
       _alertTimer,
       _animTimer,
@@ -109,6 +117,7 @@ class WorkspaceState extends ChangeNotifier {
   void resume() {
     if (!_paused || _disposed) return;
     _paused = false;
+    live.resume();
     final away = DateTime.now().difference(_pausedAt ?? DateTime.now());
     _pausedAt = null;
 
@@ -534,6 +543,17 @@ class WorkspaceState extends ChangeNotifier {
 
   void setMyLocation(LatLng p) {
     myLocation = p;
+    _ping();
+  }
+
+  /// Live location for chasing. While it is on, its fixes are [myLocation]
+  /// too, so the sounding and anything else that asks where you are gets the
+  /// current answer rather than the one from startup.
+  final LiveTracker live;
+
+  void _onLive() {
+    final fix = live.track.fix;
+    if (fix != null) myLocation = fix.position;
     _ping();
   }
 
@@ -1072,6 +1092,8 @@ class WorkspaceState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    live.removeListener(_onLive);
+    live.dispose();
     _alertTimer?.cancel();
     _obsTimer?.cancel();
     _capeTimer?.cancel();
