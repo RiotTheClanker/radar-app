@@ -26,6 +26,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../data/alerts_fetcher.dart';
 import '../data/identity.dart';
+import '../data/live_location.dart';
 import '../data/locate.dart';
 import '../data/nearest_site.dart';
 import '../data/nexrad_sites.g.dart';
@@ -33,6 +34,7 @@ import '../data/radar_source.dart';
 import '../data/sounding_fetcher.dart';
 import '../data/user_files.dart';
 import '../src/rust/api/radar.dart';
+import '../state/live_tracker.dart';
 import 'addon_ui.dart';
 import 'alert_sheets.dart';
 import 'pane_models.dart';
@@ -93,6 +95,11 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     _seedProducts = List.of(panelPreset);
     _shared.addListener(_onShared);
     _shared.onAutoRefresh = _refreshAll;
+    _shared.live
+      ..onFix = _onLiveFix
+      ..onMessage = (m) {
+        if (mounted) _toast(m);
+      };
     // Hidden means minimised on the desktop and backgrounded or screen-off on
     // a phone. Nothing on the map is being looked at then, so the polls stop.
     _lifecycle = AppLifecycleListener(
@@ -109,6 +116,9 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     _lifecycle.dispose();
     _shared.removeListener(_onShared);
     _shared.onAutoRefresh = null;
+    _shared.live
+      ..onFix = null
+      ..onMessage = null;
     _shared.dispose();
     super.dispose();
   }
@@ -428,6 +438,98 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     }
   }
 
+  /// The live-location button. One button, three presses, the way map apps
+  /// do it: off → on and following; following → off; on but panned away →
+  /// back to following. The third is the one a chaser uses most, after
+  /// dragging the map to look at the storm and wanting to be found again.
+  Future<void> _toggleLive() async {
+    final live = _shared.live;
+    if (!live.on) {
+      _freshFollow = true;
+      final failure = await live.start();
+      if (!mounted) return;
+      if (failure != null) {
+        _toast(_liveFailureMessage(failure));
+      } else {
+        _toast('Live location on. Drag the map to look around; press the '
+            'button again to be followed.');
+      }
+      return;
+    }
+    if (!live.following) {
+      _freshFollow = true;
+      live.setFollowing(true);
+      final fix = live.track.fix;
+      if (fix != null) _follow(fix.position);
+      return;
+    }
+    live.stop();
+  }
+
+  static String _liveFailureMessage(LocateFailure f) => switch (f) {
+        LocateFailure.serviceDisabled =>
+          'Location is turned off for this device.',
+        LocateFailure.permissionDenied =>
+          'Live location needs location permission.',
+        LocateFailure.permissionDeniedForever =>
+          'Location permission is blocked. Enable it in system settings.',
+        // Not "could not work out where you are": the one-shot button can
+        // still place you roughly by IP, but there is nothing to follow.
+        LocateFailure.unavailable => 'This device has no GPS to follow.',
+      };
+
+  void _onLiveFix(LiveFix fix) {
+    if (_shared.live.following) _follow(fix.position);
+  }
+
+  /// Keep [to] in view in the focused pane, and in the panes linked to it.
+  ///
+  /// The zoom is mostly left alone — whatever the user zoomed to is how much of the
+  /// storm they want around them. The focused pane moves even when it is
+  /// locked, as for the my-location button: following was asked of the pane
+  /// being looked at. The radar site does not change; switching radars
+  /// reloads the loop, and doing that every time a different site becomes
+  /// the nearest would blank the map mid-chase. The site picker and the
+  /// my-location button are there for that.
+  void _follow(LatLng to) {
+    final focused = _active;
+    final cam = focused?.cameraOrNull;
+    if (focused == null || cam == null) return;
+    // Except at the start: following someone across a view of half the
+    // country shows nothing about where they are relative to the storm, so
+    // the first move of a follow comes in to the my-location button's zoom.
+    final zoom = _freshFollow && cam.zoom < 7 ? 8.0 : cam.zoom;
+    _freshFollow = false;
+    focused.applyCamera(to, zoom, force: true);
+    for (final p in _groupWith(focused, linked: _shared.linkViews)) {
+      p.applyCamera(to, zoom);
+    }
+    // Moves made here come from the map controller, so they do not report
+    // back through _onCameraMoved. Record them the same way, or a pane added
+    // mid-chase opens where the chase started.
+    _lastCenter = to;
+    _lastZoom = zoom;
+    _shared.viewCenter = to;
+  }
+
+  /// Set when following starts, so its first move can zoom in. See [_follow].
+  bool _freshFollow = false;
+
+  /// A pane was dragged. If following would move that pane, stop following:
+  /// the user is looking at something else now.
+  void _onUserPanned(int paneId) {
+    final live = _shared.live;
+    if (!live.following) return;
+    final pane = _paneKeys[paneId].currentState;
+    final focused = _active;
+    final moves = paneId == _focused ||
+        (pane != null &&
+            focused != null &&
+            _groupWith(focused, linked: _shared.linkViews)
+                .any((p) => identical(p, pane)));
+    if (moves) live.setFollowing(false);
+  }
+
   /// Jump the whole workspace to a past moment (or back to live).
   Future<void> _pickHistory() async {
     if (_shared.historyTime != null) {
@@ -645,6 +747,7 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
       onFocus: () => setState(() => _focused = id),
       onChanged: _onPaneChanged,
       onCameraMoved: _onCameraMoved,
+      onUserPanned: _onUserPanned,
       onSitePicked: _setSite,
       onIsolateToggled: () {
         final p = _paneKeys[id].currentState;
@@ -762,6 +865,21 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
           tooltip: 'My location',
           dense: true,
           onTap: () => unawaited(_goToMyLocation()),
+        ),
+        WxButton(
+          icon: _shared.live.following
+              ? Icons.navigation
+              : _shared.live.on
+                  ? Icons.gps_fixed
+                  : Icons.gps_not_fixed,
+          tooltip: _shared.live.following
+              ? 'Following your location — press to turn live location off'
+              : _shared.live.on
+                  ? 'Live location is on — press to follow again'
+                  : 'Live location: keep your position updating on the map',
+          dense: true,
+          active: _shared.live.on,
+          onTap: () => unawaited(_toggleLive()),
         ),
         WxButton(
           icon: Icons.refresh,
@@ -1285,8 +1403,60 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
             color: Wx.warn,
             icon: Icons.gpp_maybe,
           ),
+        ?_liveChip(),
       ],
     );
+  }
+
+  /// What live location is doing, in the status bar: waiting for a first
+  /// fix, live (with speed, since a chaser glances at it), or lost. Pressing
+  /// it does what the toolbar button would to get you followed again.
+  Widget? _liveChip() {
+    final live = _shared.live;
+    final (String text, Color color, IconData icon, String tip) =
+        switch (live.status) {
+      LiveStatus.off => ('', Wx.textDim, Icons.gps_off, ''),
+      LiveStatus.waiting => (
+          'GPS…',
+          Wx.textDim,
+          Icons.gps_not_fixed,
+          'Waiting for a first GPS fix',
+        ),
+      LiveStatus.live => (
+          _liveSpeedLabel(live.track.fix?.speedMps),
+          Wx.accent,
+          live.following ? Icons.navigation : Icons.gps_fixed,
+          _liveAccuracyTip(live.track.fix?.accuracyM, live.following),
+        ),
+      LiveStatus.lost => (
+          'GPS LOST',
+          Wx.warn,
+          Icons.gps_off,
+          'No new fix. The marker is greyed at your last known position.',
+        ),
+    };
+    if (live.status == LiveStatus.off) return null;
+    return GestureDetector(
+      onTap: live.following ? null : () => unawaited(_toggleLive()),
+      child: Tooltip(
+        message: tip,
+        child: WxChip(text: text, color: color, icon: icon),
+      ),
+    );
+  }
+
+  /// Miles per hour, the way US road signs and chasers both talk. Hidden
+  /// below walking pace, where GPS speed is noise around zero.
+  static String _liveSpeedLabel(double? mps) {
+    if (mps == null || mps < 1) return 'LIVE';
+    return 'LIVE ${(mps * 2.23694).round()} MPH';
+  }
+
+  static String _liveAccuracyTip(double? accM, bool following) {
+    final acc = accM == null ? '' : ' Accurate to about ${accM.round()} m.';
+    return following
+        ? 'Following you.$acc'
+        : 'Live, not following. Press to follow.$acc';
   }
 
   /// Tile and data attribution. One copy for the whole grid rather than one
