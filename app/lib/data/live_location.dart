@@ -15,7 +15,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, defaultTargetPlatform, immutable;
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
