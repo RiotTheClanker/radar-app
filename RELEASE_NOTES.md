@@ -1,13 +1,10 @@
-<!-- version: v0.3.4-pf -->
+<!-- version: v0.3.5 -->
 <!--
   The notes for the NEXT release. CI reads this file at tag time and refuses
   to publish if the version marker above does not match the tag, so update
   both in the pull request that ships the change rather than afterwards.
   GitHub's generated commit list is appended below whatever is written here.
 -->
-
-A patch fix ("pf") for 0.3.4. The radar itself is the same as 0.3.4; this
-release fixes the Linux download.
 
 ### The Linux .deb starts on older computers and distros again
 
@@ -19,9 +16,14 @@ picked up two requirements by accident:
 - a CPU with AVX2, so it would not start on most PCs from before about 2013
   ("CPU ISA level is lower than required").
 
-The package is now built on Ubuntu 22.04 again and needs glibc 2.35 or newer
-and any 64-bit x86 CPU. A check in the build now stops a package with either
+The package is built on Ubuntu 22.04 again and needs glibc 2.35 or newer and
+any 64-bit x86 CPU. A check in the build now stops a package with either
 problem from being released again (#93, #94).
 
-If 0.3.4 already runs for you on Linux, Windows or Android, nothing changes
-for you. Android and Windows get the same app with the new version number.
+### Zooming out and back in no longer downloads everything again
+
+Zooming out to the national mosaic used to download the last six mosaics
+every time, and zooming back in downloaded the local radar's loop again. The
+app now keeps what it has already downloaded, so switching back and forth only
+fetches scans that are new since last time. Storm tracks and mesocyclones reuse
+the same files too (#96).

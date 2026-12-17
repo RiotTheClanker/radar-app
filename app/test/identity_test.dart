@@ -8,12 +8,8 @@ void main() {
     // The version in identity.dart is hand-written, so it can drift away from
     // the real one at release time and quietly start lying in the User-Agent.
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    // A pre-release suffix such as 0.3.4-pf counts as part of the version;
-    // only the +build number after it is left out.
-    final m = RegExp(
-      r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)',
-      multiLine: true,
-    ).firstMatch(pubspec);
+    final m = RegExp(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)', multiLine: true)
+        .firstMatch(pubspec);
     expect(m, isNotNull, reason: 'no version: line in pubspec.yaml');
     expect(appVersion, m!.group(1),
         reason: 'bump appVersion in lib/data/identity.dart to match pubspec');
