@@ -931,6 +931,9 @@ class RadarPaneState extends State<RadarPane> {
               evt.camera.zoom,
             );
           }
+          // While the map is still moving, keep the radar up with it once it
+          // leaves the area already drawn.
+          if (evt is MapEventWithMove) _c.redrawWhileMoving();
           _viewDebounce?.cancel();
           // Only the radar image depends on the viewport. Storm tracks are
           // positioned by azimuth and range from the site, so panning and

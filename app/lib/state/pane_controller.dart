@@ -1370,6 +1370,27 @@ class PaneController extends ChangeNotifier {
   /// was cut short, so only a finished redraw is ever reused.
   ({ViewBox box, List<DisplayFrame> frames, Object settings})? _drawnFor;
 
+  /// What the frame on screen was last drawn for, set as soon as it is up
+  /// (the rest of the loop follows). What a drag in progress goes by, since
+  /// the frame on screen is all it shows.
+  ({ViewBox box, List<DisplayFrame> frames, Object settings})? _shownDrawnFor;
+
+  /// When the last redraw started, and whether its first frame is still
+  /// being drawn.
+  final Stopwatch _sinceRedraw = Stopwatch();
+  bool _shownInFlight = false;
+
+  /// During a drag or zoom: redraw now if the view has left what the frame on
+  /// screen covers, no more often than every [gap] and never two at once.
+  /// The redraw after the map settles only came once the mouse stopped, so a
+  /// long drag showed the old picture, cut off at its edge, until release.
+  void redrawWhileMoving({Duration gap = const Duration(milliseconds: 150)}) {
+    if (_shownInFlight) return;
+    if (_sinceRedraw.isRunning && _sinceRedraw.elapsed < gap) return;
+    if (!_needsRedrawFrom(_shownDrawnFor)) return;
+    unawaited(renderViewport());
+  }
+
   Object get _drawSettings =>
       (_product, _tilt, _product.isLevel2 ? _l2Moment : null);
 
@@ -1385,9 +1406,12 @@ class PaneController extends ChangeNotifier {
   /// Whether the view now shows anything the last finished redraw does not:
   /// ground outside it, or more detail than it was drawn with.
   @visibleForTesting
-  bool get needsRedraw {
+  bool get needsRedraw => _needsRedrawFrom(_drawnFor);
+
+  bool _needsRedrawFrom(
+    ({ViewBox box, List<DisplayFrame> frames, Object settings})? drawn,
+  ) {
     final vp = viewport?.call();
-    final drawn = _drawnFor;
     if (drawn == null || vp == null || _frames.isEmpty) return true;
     if (!identical(drawn.frames, _frames) ||
         drawn.settings != _drawSettings) {
@@ -1411,6 +1435,9 @@ class PaneController extends ChangeNotifier {
     final box = _viewBox();
     if (box == null) return;
     _drawnFor = null;
+    _sinceRedraw
+      ..reset()
+      ..start();
     final generation = ++_viewGeneration;
     final drawFrames = _frames;
     final drawSettings = _drawSettings;
@@ -1468,14 +1495,22 @@ class PaneController extends ChangeNotifier {
 
     final shown = shownFrame;
     final clock = perfLogOn ? (Stopwatch()..start()) : null;
-    final first = await renderOne(_frames[shown]);
-    if (generation != _viewGeneration || _disposed) return;
-    if (first != null) {
-      await _warmImage(first);
+    _shownInFlight = true;
+    final MemoryImage? first;
+    try {
+      first = await renderOne(_frames[shown]);
       if (generation != _viewGeneration || _disposed) return;
-      _frames[shown].image = first;
-      _frames[shown].bounds = bounds;
-      _notify();
+      if (first != null) {
+        await _warmImage(first);
+        if (generation != _viewGeneration || _disposed) return;
+        _frames[shown].image = first;
+        _frames[shown].bounds = bounds;
+        _shownDrawnFor =
+            (box: box, frames: drawFrames, settings: drawSettings);
+        _notify();
+      }
+    } finally {
+      _shownInFlight = false;
     }
     if (clock != null) {
       perfNote('redraw ${box.width}x${box.height}: frame on screen '
