@@ -35,6 +35,7 @@ import '../data/sounding_fetcher.dart';
 import '../data/user_files.dart';
 import '../src/rust/api/radar.dart';
 import '../state/live_tracker.dart';
+import '../state/perf_log.dart';
 import 'addon_ui.dart';
 import 'alert_sheets.dart';
 import 'pane_models.dart';
@@ -652,7 +653,9 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
   List<PaneLayout> _available = PaneLayout.values;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => perfWrap('screen', _screen(context));
+
+  Widget _screen(BuildContext context) {
     return Scaffold(
       backgroundColor: Wx.bg0,
       body: SafeArea(
@@ -731,7 +734,9 @@ class _RadarWorkspaceState extends State<RadarWorkspace> {
     );
   }
 
-  Widget _pane(int id, bool multi) {
+  Widget _pane(int id, bool multi) => perfWrap('pane', _paneWidget(id, multi));
+
+  Widget _paneWidget(int id, bool multi) {
     return RadarPane(
       key: _paneKeys[id],
       paneId: id,
