@@ -73,7 +73,13 @@ void main() {
   });
 
   test('an inline GeoJSON overlay needs no network', () async {
-    await pumpEventQueue();
+    // The parse runs in a background isolate, which a slow machine can take
+    // longer over than one turn of the event queue.
+    for (var i = 0;
+        i < 200 && !ws.overlayShapes.containsKey('club/box');
+        i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     expect(ws.overlayShapes['club/box']!.lines, hasLength(1));
     expect(ws.overlayErrors, isEmpty);
   });

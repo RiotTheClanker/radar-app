@@ -41,6 +41,7 @@ import 'geo.dart';
 import 'hydro_legend.dart';
 import '../state/live_tracker.dart';
 import '../state/pane_controller.dart';
+import '../state/perf_log.dart';
 import '../state/tile_health.dart';
 import 'pane_models.dart';
 import 'volume3d_screen.dart';
@@ -557,7 +558,7 @@ class RadarPaneState extends State<RadarPane> {
           ),
           child: Stack(
               children: [
-                Positioned.fill(child: _map(shared, frame)),
+                Positioned.fill(child: perfWrap('map', _map(shared, frame))),
                 if (widget.showHeader)
                   Positioned(top: 0, left: 0, right: 0, child: _header(shared)),
                 if (_c.loading)
@@ -930,15 +931,21 @@ class RadarPaneState extends State<RadarPane> {
               evt.camera.zoom,
             );
           }
+          // While the map is still moving, keep the radar up with it once it
+          // leaves the area already drawn.
+          if (evt is MapEventWithMove) _c.redrawWhileMoving();
           _viewDebounce?.cancel();
           // Only the radar image depends on the viewport. Storm tracks are
           // positioned by azimuth and range from the site, so panning and
           // zooming cannot change where they are — and refetching on every
           // gesture would be network for nothing.
+          // 150 ms: long enough that a drag in progress does not start a
+          // redraw at every pause of the mouse, short enough not to read as
+          // the radar lagging. Most short drags need no redraw at all.
           _viewDebounce = Timer(
-            const Duration(milliseconds: 350),
+            const Duration(milliseconds: 150),
             () {
-              unawaited(_c.renderViewport());
+              unawaited(_c.renderViewportIfMoved());
               if (widget.shared.showCape) unawaited(_c.renderCape());
               // Station plots are filtered to what this pane can see, and
               // nothing else here rebuilds on a gesture — renderViewport
@@ -955,7 +962,7 @@ class RadarPaneState extends State<RadarPane> {
         backgroundColor: Wx.bg0,
       ),
       children: [
-        TileLayer(
+        perfWrap('basemap', TileLayer(
           urlTemplate: shared.basemap.url,
           userAgentPackageName: appId,
           errorTileCallback: (_, _, _) => _tiles.failed(),
@@ -971,10 +978,11 @@ class RadarPaneState extends State<RadarPane> {
             }
             return child;
           },
-        ),
+        )),
         // Addon layers that asked to sit under the radar: imagery, model
         // fields, shaded areas — things the echoes should be read on top of.
-        ..._addonLayers(shared, above: false),
+        for (final l in _addonLayers(shared, above: false))
+          perfWrap('addons under', l),
         if (shared.showCape &&
             _c.capeImage != null &&
             _c.capeBounds != null)
@@ -992,7 +1000,7 @@ class RadarPaneState extends State<RadarPane> {
             ],
           ),
         if (frame != null)
-          OverlayImageLayer(
+          perfWrap('radar image', OverlayImageLayer(
             overlayImages: [
               OverlayImage(
                 bounds: frame.bounds,
@@ -1000,20 +1008,8 @@ class RadarPaneState extends State<RadarPane> {
                 gaplessPlayback: true,
               ),
             ],
-          ),
-        if (shared.showOutlook)
-          PolygonLayer(
-            polygons: [
-              for (final a in shared.outlook)
-                for (final ring in a.polygons)
-                  Polygon(
-                    points: ring,
-                    color: a.color.withValues(alpha: 0.16),
-                    borderColor: a.color.withValues(alpha: 0.9),
-                    borderStrokeWidth: 1.5,
-                  ),
-            ],
-          ),
+          )),
+        if (shared.showOutlook) perfWrap('outlook', _outlookLayer(shared)),
         GestureDetector(
           onTap: () {
             final hit = _alertHit.value;
@@ -1026,35 +1022,12 @@ class RadarPaneState extends State<RadarPane> {
               showAlertPicker(context, hit.hitValues);
             }
           },
-          child: PolygonLayer(
-            hitNotifier: _alertHit,
-            polygons: [
-              for (final a in shared.alerts)
-                if (shared.alertLayers.contains(a.category))
-                  for (final ring in a.polygons)
-                    Polygon(
-                      points: ring,
-                      hitValue: a,
-                      // Watches and advisories sit under the warnings
-                      // rather than competing with them.
-                      color: a.color.withValues(
-                        alpha:
-                            a.category == AlertCategory.warning ? 0.12 : 0.07,
-                      ),
-                      borderColor: a.color.withValues(
-                        alpha:
-                            a.category == AlertCategory.warning ? 1.0 : 0.75,
-                      ),
-                      borderStrokeWidth:
-                          a.category == AlertCategory.warning ? 2 : 1.2,
-                    ),
-            ],
-          ),
+          child: perfWrap('alerts', _alertLayer(shared)),
         ),
         if (shared.showLightning)
-          MarkerLayer(markers: _strikeMarkers(shared)),
+          perfWrap('lightning', MarkerLayer(markers: _strikeMarkers(shared))),
         if (shared.showObs)
-          MarkerLayer(markers: _obsMarkers(shared)),
+          perfWrap('obs', MarkerLayer(markers: _obsMarkers(shared))),
         if (shared.showReports)
           MarkerLayer(
             markers: [
@@ -1276,10 +1249,11 @@ class RadarPaneState extends State<RadarPane> {
         ],
         // Boundaries and roads that want to be read through the echoes, then
         // the places, which are what someone is watching the storm *for*.
-        ..._addonLayers(shared, above: true),
+        for (final l in _addonLayers(shared, above: true))
+          perfWrap('addons over', l),
         if (shared.placeGroups.any(shared.placesOn))
-          MarkerLayer(markers: _placeMarkers(shared)),
-        MarkerLayer(markers: _sites()),
+          perfWrap('places', MarkerLayer(markers: _placeMarkers(shared))),
+        perfWrap('sites', MarkerLayer(markers: _sites())),
         if (shared.live.track.fix case final fix? when shared.live.on)
           ..._liveLayers(shared, fix)
         else if (shared.myLocation != null)
@@ -1436,6 +1410,77 @@ class RadarPaneState extends State<RadarPane> {
     return '${h}h ${mins - h * 60}m ago';
   }
 
+  /// The alert and outlook layers, kept while what they draw is unchanged.
+  ///
+  /// flutter_map drops a polygon layer's projected, simplified shapes
+  /// whenever the layer widget is replaced, even by an equal one, and the
+  /// pane rebuilds on every workspace ping: an alert poll, each lightning
+  /// strike, the animation clock, a finished redraw. Every county outline of
+  /// every watch was being projected and simplified again each time. Handing
+  /// back the same widget lets Flutter skip the layer altogether.
+  PolygonLayer<WeatherAlert>? _alertLayerCache;
+  Object? _alertLayerFor;
+  PolygonLayer? _outlookLayerCache;
+  Object? _outlookLayerFor;
+
+  PolygonLayer<WeatherAlert> _alertLayer(WorkspaceState shared) {
+    final layers = AlertCategory.values
+        .where(shared.alertLayers.contains)
+        .map((c) => c.index)
+        .join(',');
+    // The first load draws its list at once and fills in county outlines as
+    // they arrive, into the same alerts; counting the rings sees that.
+    var rings = 0;
+    for (final a in shared.alerts) {
+      rings += a.polygons.length;
+    }
+    final key = (shared.alerts, rings, layers, wxPaletteGeneration.value);
+    final cached = _alertLayerCache;
+    if (cached != null && _alertLayerFor == key) return cached;
+    _alertLayerFor = key;
+    return _alertLayerCache = PolygonLayer<WeatherAlert>(
+      hitNotifier: _alertHit,
+      polygons: [
+        for (final a in shared.alerts)
+          if (shared.alertLayers.contains(a.category))
+            for (final ring in a.polygons)
+              Polygon(
+                points: ring,
+                hitValue: a,
+                // Watches and advisories sit under the warnings rather than
+                // competing with them.
+                color: a.color.withValues(
+                  alpha: a.category == AlertCategory.warning ? 0.12 : 0.07,
+                ),
+                borderColor: a.color.withValues(
+                  alpha: a.category == AlertCategory.warning ? 1.0 : 0.75,
+                ),
+                borderStrokeWidth:
+                    a.category == AlertCategory.warning ? 2 : 1.2,
+              ),
+      ],
+    );
+  }
+
+  PolygonLayer _outlookLayer(WorkspaceState shared) {
+    final key = (shared.outlook, wxPaletteGeneration.value);
+    final cached = _outlookLayerCache;
+    if (cached != null && _outlookLayerFor == key) return cached;
+    _outlookLayerFor = key;
+    return _outlookLayerCache = PolygonLayer(
+      polygons: [
+        for (final a in shared.outlook)
+          for (final ring in a.polygons)
+            Polygon(
+              points: ring,
+              color: a.color.withValues(alpha: 0.16),
+              borderColor: a.color.withValues(alpha: 0.9),
+              borderStrokeWidth: 1.5,
+            ),
+      ],
+    );
+  }
+
   List<Marker> _sites() {
     // Keyed on the theme and the addon site list as well as the selection:
     // either changes what the dots look like or which dots there are.
@@ -1582,11 +1627,13 @@ class RadarPaneState extends State<RadarPane> {
   /// The polygon and line lists built for each loaded shape set.
   ///
   /// The pane rebuilds on every workspace tick — the animation clock alone
-  /// is three times a second — and a fresh list of fresh [Polygon]s makes
-  /// flutter_map compare them point by point to find out nothing changed.
-  /// Handing back the same list makes that an identity check.
+  /// is three times a second — and flutter_map throws away a polygon or
+  /// line layer's projected, simplified shapes whenever its widget is
+  /// replaced, however equal. So the layers themselves are kept per shape
+  /// set, and Flutter skips them when nothing about them changed.
   final _geoPolys = Expando<List<Polygon>>();
   final _geoLines = Expando<List<Polyline>>();
+  final _geoLayerCache = Expando<(AddonOverlay, List<Widget>)>();
 
   List<Widget> _geoLayers(AddonOverlay o, GeoShapes shapes) {
     Widget faded(Widget w) =>
@@ -1609,9 +1656,20 @@ class RadarPaneState extends State<RadarPane> {
           strokeWidth: l.style.width ?? o.width,
         ),
     ];
+    final cached = _geoLayerCache[shapes];
+    final List<Widget> shapeLayers;
+    if (cached != null && identical(cached.$1, o)) {
+      shapeLayers = cached.$2;
+    } else {
+      shapeLayers = [
+        if (polys.isNotEmpty) faded(PolygonLayer(polygons: polys)),
+        if (lines.isNotEmpty) faded(PolylineLayer(polylines: lines)),
+      ];
+      _geoLayerCache[shapes] = (o, shapeLayers);
+    }
     return [
-      if (polys.isNotEmpty) faded(PolygonLayer(polygons: polys)),
-      if (lines.isNotEmpty) faded(PolylineLayer(polylines: lines)),
+      ...shapeLayers,
+      // Points are culled to the view here, so they are rebuilt each time.
       if (shapes.points.isNotEmpty)
         faded(MarkerLayer(markers: _geoPointMarkers(o, shapes.points))),
     ];

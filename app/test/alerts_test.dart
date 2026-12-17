@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:radar_app/data/alerts_fetcher.dart';
 import 'package:radar_app/ui/alert_sheets.dart';
 
@@ -99,6 +100,67 @@ void main() {
         },
       };
       expect(ringsOfFeature(zone).length, 2);
+    });
+
+    test('a surveyed outline is thinned, keeping its shape and closure', () {
+      // A square county edge traced with 400 points a side, wobbling 10 m:
+      // the wobble goes, the corners stay.
+      final ring = <LatLng>[];
+      for (var side = 0; side < 4; side++) {
+        for (var i = 0; i < 400; i++) {
+          final t = i / 400, wob = (i.isEven ? 1 : -1) * 0.0001;
+          ring.add(switch (side) {
+            0 => LatLng(35 + wob, -98 + t),
+            1 => LatLng(35 + t, -97 + wob),
+            2 => LatLng(36 + wob, -97 - t),
+            _ => LatLng(36 - t, -98 + wob),
+          });
+        }
+      }
+      ring.add(ring.first);
+      final thin = simplifyRing(ring, zoneToleranceDeg);
+      expect(thin.length, lessThan(20));
+      expect(thin.first, ring.first);
+      expect(thin.last, ring.last);
+      for (final corner in [
+        const LatLng(35, -97),
+        const LatLng(36, -97),
+        const LatLng(36, -98),
+      ]) {
+        expect(
+          thin.any((p) =>
+              (p.latitude - corner.latitude).abs() < 0.001 &&
+              (p.longitude - corner.longitude).abs() < 0.001),
+          isTrue,
+          reason: 'corner $corner kept',
+        );
+      }
+    });
+
+    test('a ring too small to thin is left alone', () {
+      final tri = [
+        const LatLng(35, -97),
+        const LatLng(35.00001, -97.00001),
+        const LatLng(35, -97.00002),
+        const LatLng(35, -97),
+      ];
+      expect(simplifyRing(tri, zoneToleranceDeg), same(tri));
+    });
+
+    test('a zone document parses to thinned rings', () {
+      final coords = [
+        for (var i = 0; i <= 1000; i++) [-97.6 + i * 0.0002, 35.3],
+        [-97.4, 35.5],
+        [-97.6, 35.3],
+      ];
+      final body = jsonEncode({
+        'geometry': {
+          'type': 'Polygon',
+          'coordinates': [coords],
+        },
+      });
+      final rings = zoneRings(body);
+      expect(rings.single.length, lessThan(10));
     });
 
     test('a zone with no usable geometry yields nothing, not a throw', () {

@@ -2,6 +2,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -123,17 +124,23 @@ Future<List<WeatherAlert>> fetchActiveAlerts({int maxPages = 6}) async {
       }
       break; // keep what we already have
     }
-    for (final a in parseAlerts(resp.body)) {
+    // A page is megabytes of JSON once a minute; decoding it on the UI
+    // thread froze the map for tens of milliseconds every poll.
+    final body = resp.body;
+    final (alerts, next) = await Isolate.run(() => _parsePage(body));
+    for (final a in alerts) {
       // Only de-duplicate on a real id. Keying on an empty one would fold
       // every id-less alert into a single entry.
       if (a.id.isEmpty || seen.add(a.id)) all.add(a);
     }
-    final next = nextPageUrl(resp.body);
     if (next == null || next == url) break;
     url = next;
   }
   return all;
 }
+
+(List<WeatherAlert>, String?) _parsePage(String body) =>
+    (parseAlerts(body), nextPageUrl(body));
 
 /// The cursor for the next page, or null at the end.
 String? nextPageUrl(String body) {
@@ -202,10 +209,75 @@ Future<void> _fetchZone(String url) async {
       _zoneCache[url] = const []; // remember the miss, do not retry forever
       return;
     }
-    _zoneCache[url] = ringsOfFeature(jsonDecode(resp.body));
+    final body = resp.body;
+    _zoneCache[url] = await Isolate.run(() => zoneRings(body));
   } catch (_) {
     _zoneCache[url] = const [];
   }
+}
+
+/// How far, in degrees, a county outline may be moved to drop points from
+/// it: about 50 m, under a pixel until zoom 11.
+///
+/// The NWS zone shapes are surveyed boundaries, thousands of points a county,
+/// and a watch covers dozens of counties. The map projects and simplifies
+/// every point again whenever the alert set changes and at each new zoom
+/// level, on the UI thread; that was the 100-200 ms stalls on a desktop.
+const zoneToleranceDeg = 0.0005;
+
+/// A zone document's outer rings, thinned to [zoneToleranceDeg]. Runs in a
+/// background isolate.
+List<List<LatLng>> zoneRings(String body) => [
+      for (final r in ringsOfFeature(jsonDecode(body)))
+        simplifyRing(r, zoneToleranceDeg),
+    ];
+
+/// [ring] with points dropped that lie within [tolerance] degrees of the
+/// line through their neighbours (Douglas-Peucker). The first and last points
+/// are kept, so a closed ring stays closed; a ring too small to thin is
+/// returned as it is.
+List<LatLng> simplifyRing(List<LatLng> ring, double tolerance) {
+  if (ring.length <= 4 || tolerance <= 0) return ring;
+  final keep = List<bool>.filled(ring.length, false);
+  keep[0] = keep[ring.length - 1] = true;
+  final tol2 = tolerance * tolerance;
+  final stack = <(int, int)>[(0, ring.length - 1)];
+  while (stack.isNotEmpty) {
+    final (a, b) = stack.removeLast();
+    if (b - a < 2) continue;
+    final ax = ring[a].longitude, ay = ring[a].latitude;
+    final dx = ring[b].longitude - ax, dy = ring[b].latitude - ay;
+    final len2 = dx * dx + dy * dy;
+    var worst = -1.0;
+    var at = -1;
+    for (var i = a + 1; i < b; i++) {
+      final px = ring[i].longitude - ax, py = ring[i].latitude - ay;
+      double d2;
+      if (len2 == 0) {
+        d2 = px * px + py * py;
+      } else {
+        final t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
+        final ex = px - t * dx, ey = py - t * dy;
+        d2 = ex * ex + ey * ey;
+      }
+      if (d2 > worst) {
+        worst = d2;
+        at = i;
+      }
+    }
+    if (worst > tol2) {
+      keep[at] = true;
+      stack
+        ..add((a, at))
+        ..add((at, b));
+    }
+  }
+  final out = [
+    for (var i = 0; i < ring.length; i++)
+      if (keep[i]) ring[i],
+  ];
+  // A ring needs at least a triangle and its closing point to be drawn.
+  return out.length >= 4 ? out : ring;
 }
 
 /// Outer rings of a GeoJSON Feature's Polygon or MultiPolygon geometry.

@@ -33,6 +33,7 @@ import '../src/rust/api/radar.dart' as engine;
 import '../ui/pane_models.dart';
 import '../ui/workspace_state.dart';
 import 'frame_loading.dart';
+import 'perf_log.dart';
 
 /// What the controller needs to know about the pane's map.
 ///
@@ -84,15 +85,6 @@ LatLngBounds? loopDataBounds(Iterable<DisplayFrame> frames) {
   return out;
 }
 
-/// Pixel box to render, in geographic coordinates.
-typedef ViewBox = ({
-  double n,
-  double s,
-  double e,
-  double w,
-  int width,
-  int height,
-});
 
 class PaneController extends ChangeNotifier {
   PaneController({
@@ -1373,11 +1365,82 @@ class PaneController extends ChangeNotifier {
     }
   }
 
+  /// What the whole loop was last drawn for: the box, and the frames and
+  /// settings it was drawn from. Null while a redraw is running or after one
+  /// was cut short, so only a finished redraw is ever reused.
+  ({ViewBox box, List<DisplayFrame> frames, Object settings})? _drawnFor;
+
+  /// What the frame on screen was last drawn for, set as soon as it is up
+  /// (the rest of the loop follows). What a drag in progress goes by, since
+  /// the frame on screen is all it shows.
+  ({ViewBox box, List<DisplayFrame> frames, Object settings})? _shownDrawnFor;
+
+  /// When the last redraw started, and whether its first frame is still
+  /// being drawn.
+  final Stopwatch _sinceRedraw = Stopwatch();
+  bool _shownInFlight = false;
+
+  /// During a drag or zoom: redraw now if the view has left what the frame on
+  /// screen covers, no more often than every [gap] and never two at once.
+  /// The redraw after the map settles only came once the mouse stopped, so a
+  /// long drag showed the old picture, cut off at its edge, until release.
+  void redrawWhileMoving({Duration gap = const Duration(milliseconds: 150)}) {
+    if (_shownInFlight) return;
+    if (_sinceRedraw.isRunning && _sinceRedraw.elapsed < gap) return;
+    if (!_needsRedrawFrom(_shownDrawnFor)) return;
+    unawaited(renderViewport());
+  }
+
+  Object get _drawSettings =>
+      (_product, _tilt, _product.isLevel2 ? _l2Moment : null);
+
+  /// After a pan or zoom: redraw only if the view has left the area already
+  /// drawn (each redraw covers a quarter of the view again on every side),
+  /// or zoomed in past its detail. A short drag then needs no redraw at all,
+  /// rather than a fresh one every time the map stops.
+  Future<void> renderViewportIfMoved() {
+    if (!needsRedraw) return Future.value();
+    return renderViewport();
+  }
+
+  /// Whether the view now shows anything the last finished redraw does not:
+  /// ground outside it, or more detail than it was drawn with.
+  @visibleForTesting
+  bool get needsRedraw => _needsRedrawFrom(_drawnFor);
+
+  bool _needsRedrawFrom(
+    ({ViewBox box, List<DisplayFrame> frames, Object settings})? drawn,
+  ) {
+    final vp = viewport?.call();
+    if (drawn == null || vp == null || _frames.isEmpty) return true;
+    if (!identical(drawn.frames, _frames) ||
+        drawn.settings != _drawSettings) {
+      return true;
+    }
+    final want = _viewBox();
+    if (want == null) return true;
+    final d = loopDataBounds(_frames)!;
+    return viewNeedsRedraw(
+      drawn: drawn.box,
+      wanted: want,
+      north: math.min(vp.north, d.north),
+      south: math.max(vp.south, d.south),
+      east: math.min(vp.east, d.east),
+      west: math.max(vp.west, d.west),
+    );
+  }
+
   Future<void> renderViewport() async {
     if (_frames.isEmpty || _disposed) return;
     final box = _viewBox();
     if (box == null) return;
+    _drawnFor = null;
+    _sinceRedraw
+      ..reset()
+      ..start();
     final generation = ++_viewGeneration;
+    final drawFrames = _frames;
+    final drawSettings = _drawSettings;
     final bounds = LatLngBounds(LatLng(box.n, box.w), LatLng(box.s, box.e));
 
     Future<MemoryImage?> renderOne(DisplayFrame f) async {
@@ -1431,22 +1494,51 @@ class PaneController extends ChangeNotifier {
     }
 
     final shown = shownFrame;
-    final first = await renderOne(_frames[shown]);
-    if (generation != _viewGeneration || _disposed) return;
-    if (first != null) {
-      await _warmImage(first);
+    final clock = perfLogOn ? (Stopwatch()..start()) : null;
+    _shownInFlight = true;
+    final MemoryImage? first;
+    try {
+      first = await renderOne(_frames[shown]);
       if (generation != _viewGeneration || _disposed) return;
-      _frames[shown].image = first;
-      _frames[shown].bounds = bounds;
-      _notify();
+      if (first != null) {
+        await _warmImage(first);
+        if (generation != _viewGeneration || _disposed) return;
+        _frames[shown].image = first;
+        _frames[shown].bounds = bounds;
+        _shownDrawnFor =
+            (box: box, frames: drawFrames, settings: drawSettings);
+        _notify();
+      }
+    } finally {
+      _shownInFlight = false;
+    }
+    if (clock != null) {
+      perfNote('redraw ${box.width}x${box.height}: frame on screen '
+          '${clock.elapsedMilliseconds} ms');
+    }
+    void finished(bool whole) {
+      if (whole && identical(drawFrames, _frames)) {
+        _drawnFor = (box: box, frames: drawFrames, settings: drawSettings);
+      }
     }
 
     final rest = [
       for (var i = 0; i < _frames.length; i++)
         if (i != shown) i,
     ];
+    if (rest.isEmpty) finished(first != null);
     if (rest.isNotEmpty) {
-      final images = await Future.wait(rest.map((i) => renderOne(_frames[i])));
+      // Two at a time: each render already spreads across every core, and
+      // a pan that comes in meanwhile stops the rest from starting.
+      final frames = _frames;
+      final images = await renderAFewAtATime<int, MemoryImage>(
+        rest,
+        (i) => renderOne(frames[i]),
+        stillWanted: () =>
+            generation == _viewGeneration &&
+            !_disposed &&
+            identical(frames, _frames),
+      );
       if (generation != _viewGeneration || _disposed) return;
       await Future.wait([
         for (final img in images)
@@ -1460,6 +1552,11 @@ class PaneController extends ChangeNotifier {
         _frames[rest[k]].bounds = bounds;
       }
       _notify();
+      finished(first != null && images.every((i) => i != null));
+      if (clock != null) {
+        perfNote('redraw: whole loop (${_frames.length} frames) '
+            '${clock.elapsedMilliseconds} ms');
+      }
     }
   }
 }

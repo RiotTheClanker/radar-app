@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:radar_app/data/alerts_fetcher.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:radar_app/data/nexrad_sites.g.dart';
@@ -273,5 +275,27 @@ void main() {
       },
       onIsolateToggled: () => presses++,
     );
+  });
+
+  testWidgets(
+      'the alert layer is kept across an unrelated rebuild, and only then',
+      (tester) async {
+    await _withPane(tester, (pane) async {
+      PolygonLayer<WeatherAlert> layer() => tester
+          .widget<PolygonLayer<WeatherAlert>>(
+              find.byType(PolygonLayer<WeatherAlert>));
+      final before = layer();
+
+      // The key toggle rebuilds every pane and draws no alert differently.
+      // flutter_map would re-project every county outline on a new layer.
+      pane.widget.shared.toggleKey();
+      await tester.pump();
+      expect(identical(layer(), before), isTrue);
+
+      pane.widget.shared.toggleAlertLayer(AlertCategory.watch);
+      await tester.pump();
+      expect(identical(layer(), before), isFalse,
+          reason: 'showing watches is a different set of shapes');
+    });
   });
 }
