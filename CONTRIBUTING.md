@@ -21,8 +21,12 @@ short, and it explains why the tree is shaped the way it is.
 
 ```
 sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev \
-                 liblzma-dev fakeroot
+                 liblzma-dev fakeroot libwebkit2gtk-4.1-dev libsoup-3.0-dev
 ```
+
+WebKitGTK is for the window addon pages open in
+(`desktop_webview_window`). The `.deb` depends on `libwebkit2gtk-4.1-0` for
+the same reason; Debian 12 and Ubuntu 22.04 and later have it.
 
 ### Windows
 
