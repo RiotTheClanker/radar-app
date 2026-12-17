@@ -514,6 +514,11 @@ void main() {
     }
     final pack = r.addons.firstWhere((a) => a.id == 'example-spotters');
     expect(pack.places.first.places, hasLength(2), reason: 'from the CSV');
+    final posts = pack.places[1].places;
+    expect(posts[0].page!.isFile, isTrue);
+    expect(posts[0].page!.uri.path, endsWith('/spotter-pack/pages/post-1.html'));
+    expect(posts[0].page!.uri.isAbsolute, isTrue);
+    expect(posts[1].page!.uri.host, 'www.weather.gov');
   });
 
   group('radars that name their products differently', () {
@@ -710,5 +715,123 @@ void main() {
     // The data layer may not import the UI, so it keeps its own copy of the
     // key list. This is what stops the two drifting apart.
     expect(themeColorKeys, WxPalette.keys.toSet());
+  });
+
+  group('pages an item opens', () {
+    Addon withPlaces(String places, {String? baseDir = '/x/t'}) => parseAddon(
+          '{"id": "t", "name": "T", "places": [$places]}',
+          path: '/x/t',
+          baseDir: baseDir,
+        );
+
+    test('an item names its own web page', () {
+      final a = withPlaces('{"id": "c", "items": [{"name": "I-70 at Fifth", '
+          '"lat": 38.8, "lon": -90.6, '
+          '"page": "https://cams.example.org/view/12"}]}');
+      final page = a.places.single.places.single.page!;
+      expect(page.uri, Uri.parse('https://cams.example.org/view/12'));
+      expect(a.warnings, isEmpty);
+    });
+
+    test('a folder addon can open a page of its own', () {
+      final a = withPlaces('{"id": "c", "items": [{"name": "A", '
+          '"lat": 38.8, "lon": -90.6, "page": "cams/a.html"}]}');
+      final page = a.places.single.places.single.page!;
+      expect(page.isFile, isTrue);
+      expect(page.uri.toFilePath(windows: false), '/x/t/cams/a.html');
+      expect(page.allows('file:///x/t/cams/b.html'), isTrue);
+      expect(page.allows('file:///x/other.html'), isFalse);
+    });
+
+    for (final bad in [
+      '../outside.html',
+      '/etc/passwd',
+      'javascript:alert(1)',
+      'ftp://example.org/x',
+      'https://u:p@cam.example/',
+    ]) {
+      test('refuses "$bad" but keeps the place', () {
+        final a = withPlaces('{"id": "c", "items": [{"name": "A", '
+            '"lat": 38.8, "lon": -90.6, "page": "$bad"}]}');
+        expect(a.places.single.places.single.page, isNull);
+        expect(a.warnings, isNotEmpty);
+      });
+    }
+
+    test('an addon installed from a link has no folder to open pages from',
+        () {
+      final a = withPlaces(
+        '{"id": "c", "items": [{"name": "A", "lat": 38.8, "lon": -90.6, '
+        '"page": "a.html"}]}',
+        baseDir: null,
+      );
+      expect(a.places.single.places.single.page, isNull);
+      expect(a.warnings.join(), contains('folder'));
+    });
+
+    test('a group template fills from each place; an item\'s own wins', () {
+      final a = withPlaces('{"id": "c", '
+          '"page": "https://cams.example.org/view?id={camId}", "items": ['
+          '{"name": "A", "lat": 38.8, "lon": -90.6, "camId": 12},'
+          '{"name": "B", "lat": 38.9, "lon": -90.6, '
+          '"page": "https://other.example.org/b"},'
+          '{"name": "C", "lat": 38.7, "lon": -90.6}]}');
+      final p = a.places.single.places;
+      expect(p[0].page!.uri.toString(),
+          'https://cams.example.org/view?id=12');
+      expect(p[1].page!.uri.host, 'other.example.org');
+      expect(p[2].page, isNull);
+      expect(a.warnings.join(), contains('1 of 3'));
+    });
+
+    test('CSV columns are fields a group template can name', () {
+      final p = parsePlacesCsv(
+        'name,lat,lon,CamURL\nA,38.8,-90.6,https://cams.example.org/a\n',
+      );
+      expect(p.single.fields['CamURL'], 'https://cams.example.org/a');
+      expect(p.single.fields['name'], 'A');
+    });
+
+    test('GeoJSON properties are fields too', () {
+      final p = placesFromGeoJson(
+        '{"type": "FeatureCollection", "features": ['
+        '{"type": "Feature", "properties": {"name": "A", "cam": "x1"},'
+        ' "geometry": {"type": "Point", "coordinates": [-90, 38]}}]}',
+      );
+      expect(p.single.fields['cam'], 'x1');
+    });
+
+    test('a GeoJSON overlay fills its page from the tapped feature', () {
+      final a = parseAddon(
+        '{"id": "t", "name": "T", "overlays": [{"id": "cams", '
+        '"type": "geojson", "url": "https://feed.example.org/cams.geojson", '
+        '"page": "{url}"}]}',
+        path: 't.json',
+      );
+      final o = a.overlays.single;
+      expect(o.pageFor({'url': 'https://cams.example.org/7'})!.uri.host,
+          'cams.example.org');
+      // A feed is someone else's server: what it fills in is held to the web.
+      expect(o.pageFor({'url': 'file:///etc/passwd'}), isNull);
+      expect(o.pageFor({}), isNull);
+      expect(a.warnings, isEmpty);
+    });
+
+    test('a page on a tile layer, or a broken template, is a warning', () {
+      final a = parseAddon(
+        '{"id": "t", "name": "T", "overlays": ['
+        '{"id": "s", "type": "tiles", '
+        '"url": "https://t.example.org/{z}/{x}/{y}.png", '
+        '"page": "https://x.example.org/"},'
+        '{"id": "g", "type": "geojson", "url": "https://f.example.org/a", '
+        '"page": "https://x.example.org/{id"},'
+        '{"id": "h", "type": "geojson", "url": "https://f.example.org/b", '
+        '"page": "ftp://x.example.org/"}]}',
+        path: 't.json',
+      );
+      expect(a.overlays, hasLength(3));
+      expect(a.overlays.every((o) => o.pageTemplate == null), isTrue);
+      expect(a.warnings, hasLength(3));
+    });
   });
 }
